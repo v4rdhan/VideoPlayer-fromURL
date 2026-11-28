@@ -11,7 +11,7 @@
 # Determine the script directory
 APP_HOME=$( cd "${0%/*}" && pwd -P )
 
-DEFAULT_JVM_OPTS='"-Xmx64m" "-Xms64m"'
+DEFAULT_JVM_OPTS="-Xmx64m -Xms64m"
 APP_NAME="Gradle"
 APP_BASE_NAME="${0##*/}"
 CLASSPATH="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
