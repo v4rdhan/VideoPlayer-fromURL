@@ -1,6 +1,7 @@
 package com.videoplayer.app
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -17,6 +18,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 const val DEFAULT_VIDEO_URL = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+private const val PREFS_NAME = "video_player_prefs"
+private const val KEY_RECENT_URLS = "recent_urls"
+private const val URL_SEPARATOR = "\n"
+private const val MAX_RECENT_URLS = 15
 
 data class PlayerState(
     val videoUrl: String = DEFAULT_VIDEO_URL,
@@ -33,6 +38,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _playerState = MutableStateFlow(PlayerState())
     val playerState: StateFlow<PlayerState> = _playerState.asStateFlow()
+
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val _recentUrls = MutableStateFlow(loadRecentUrlsFromPrefs())
+    val recentUrls: StateFlow<List<String>> = _recentUrls.asStateFlow()
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build().also { player ->
         player.addListener(object : Player.Listener {
@@ -77,11 +86,42 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun loadVideo(url: String) {
         val trimmedUrl = url.trim()
         if (trimmedUrl.isBlank()) return
+        saveRecentUrl(trimmedUrl)
         _playerState.update { it.copy(videoUrl = trimmedUrl, error = null) }
         val mediaItem = MediaItem.fromUri(trimmedUrl)
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
+    }
+
+    fun stop() {
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        _playerState.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                currentPosition = 0L,
+                duration = 0L,
+                bufferedPosition = 0L,
+            )
+        }
+    }
+
+    private fun loadRecentUrlsFromPrefs(): List<String> {
+        val raw = prefs.getString(KEY_RECENT_URLS, null).orEmpty()
+        return raw.split(URL_SEPARATOR)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+    }
+
+    private fun saveRecentUrl(url: String) {
+        val updated = buildList {
+            add(url)
+            addAll(_recentUrls.value.filterNot { it == url })
+        }.take(MAX_RECENT_URLS)
+        _recentUrls.value = updated
+        prefs.edit().putString(KEY_RECENT_URLS, updated.joinToString(URL_SEPARATOR)).apply()
     }
 
     fun play() {
