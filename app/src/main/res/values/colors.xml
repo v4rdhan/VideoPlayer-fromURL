@@ -1,0 +1,5 @@
+<resources>
+    <color name="youtube_bg">#0F0F0F</color>
+    <color name="youtube_surface">#212121</color>
+    <color name="youtube_accent">#FF0000</color>
+</resources>

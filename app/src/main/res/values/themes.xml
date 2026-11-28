@@ -1,0 +1,9 @@
+<resources>
+    <!-- Base application theme. Dark by default (YouTube style). -->
+    <style name="Theme.VideoPlayer" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/youtube_bg</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
+</resources>
