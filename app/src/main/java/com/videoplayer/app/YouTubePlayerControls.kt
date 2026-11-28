@@ -30,12 +30,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Replay5
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,7 +80,7 @@ private data class SeekFeedbackEvent(
     val id: Int,
 )
 
-private const val SEEK_STEP_MS = 10_000L
+private const val SEEK_STEP_MS = 5_000L
 private const val AUTO_HIDE_DELAY_MS = 3_000L
 
 private val PLAYBACK_SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -554,13 +554,13 @@ private fun DoubleTapSeekOverlay(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = if (isForward) Icons.Filled.Forward10 else Icons.Filled.Replay10,
-                    contentDescription = if (isForward) "Forward 10 seconds" else "Rewind 10 seconds",
+                    imageVector = if (isForward) Icons.Filled.Forward5 else Icons.Filled.Replay5,
+                    contentDescription = if (isForward) "Forward 5 seconds" else "Rewind 5 seconds",
                     tint = Color.White,
                     modifier = Modifier.size(32.dp),
                 )
                 Text(
-                    text = if (isForward) "+10s" else "-10s",
+                    text = if (isForward) "+5s" else "-5s",
                     color = Color.White,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
