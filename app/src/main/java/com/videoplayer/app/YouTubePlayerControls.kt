@@ -85,7 +85,8 @@ private const val AUTO_HIDE_DELAY_MS = 3_000L
 
 private val PLAYBACK_SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
-@OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YouTubePlayerControls(
     playerState: PlayerState,
