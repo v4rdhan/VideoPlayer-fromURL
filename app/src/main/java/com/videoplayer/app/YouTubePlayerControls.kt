@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -357,11 +358,15 @@ fun YouTubePlayerControls(
                                 colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.70f))
                             )
                         )
+                        .then(if (isFullscreen) Modifier.navigationBarsPadding() else Modifier)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = if (isFullscreen) 24.dp else 12.dp,
+                        )
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -376,7 +381,7 @@ fun YouTubePlayerControls(
                                 onToggleFullscreen()
                                 interactionCounter++
                             },
-                            modifier = Modifier.size(48.dp),
+                            modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
                                 imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
@@ -386,6 +391,8 @@ fun YouTubePlayerControls(
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     YouTubeScrubber(
                         currentPositionMs = displayedPositionMs,
@@ -691,7 +698,7 @@ private fun YouTubeScrubber(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(32.dp)
             .pointerInput(durationMs) {
                 // Single tap on the track → instant seek
                 awaitEachGesture {
@@ -721,12 +728,12 @@ private fun YouTubeScrubber(
                     onDragCancel = { onScrubEnd(latestPos) },
                 )
             },
-        contentAlignment = Alignment.BottomCenter,
+        contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
-            val trackY      = size.height - 3.dp.toPx()
+        Canvas(modifier = Modifier.fillMaxWidth().height(14.dp)) {
+            val trackY      = size.height / 2f
             val trackStroke = if (isScrubbing) 4.dp.toPx() else 3.dp.toPx()
-            val thumbRadius = if (isScrubbing) 7.dp.toPx() else 5.dp.toPx()
+            val thumbRadius = if (isScrubbing) 7.dp.toPx() else 6.dp.toPx()
             val w           = size.width
 
             drawLine(color = Color.White.copy(alpha = 0.30f), start = Offset(0f, trackY), end = Offset(w, trackY), strokeWidth = trackStroke, cap = StrokeCap.Butt)
