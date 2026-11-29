@@ -191,18 +191,26 @@ fun YouTubePlayerControls(
                         // Wait for finger down (pass=Main, requireUnconsumed=false so
                         // we see taps that fall through from consumed children too)
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                        val downPosition  = down.position
-                        val downTimeMs    = System.currentTimeMillis()
+                        val downPosition = down.position
 
-                        // Wait for finger up (or cancel). Collect movement while waiting.
-                        val up = waitForUpOrCancellation(pass = PointerEventPass.Main)
-                            ?: return@awaitEachGesture   // cancelled — ignore
+                        var upPosition = downPosition
+                        var wasConsumedByChild = down.isConsumed
+                        var cancelled = false
 
-                        // Skip if the pointer was already consumed by a child
-                        // (e.g. the scrubber or an IconButton consumed it on Initial pass)
-                        if (up.isConsumed) return@awaitEachGesture
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) {
+                                wasConsumedByChild = true
+                            }
+                            upPosition = change.position
+                            if (!change.pressed) {
+                                break
+                            }
+                        }
 
-                        val upPosition = up.position
+                        if (cancelled || wasConsumedByChild) return@awaitEachGesture
+
                         val dx = upPosition.x - downPosition.x
                         val dy = upPosition.y - downPosition.y
                         val dragDist = kotlin.math.sqrt(dx * dx + dy * dy)
