@@ -117,6 +117,9 @@ fun MainScreen(
 ) {
     val playerState by playerViewModel.playerState.collectAsStateWithLifecycle()
     val recentUrls by playerViewModel.recentUrls.collectAsStateWithLifecycle()
+    val availableQualities by playerViewModel.availableQualities.collectAsStateWithLifecycle()
+    val selectedQuality by playerViewModel.selectedQuality.collectAsStateWithLifecycle()
+    val activeVideoHeight by playerViewModel.activeVideoHeight.collectAsStateWithLifecycle()
 
     var urlInput by rememberSaveable { mutableStateOf(DEFAULT_VIDEO_URL) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
@@ -430,6 +433,9 @@ fun MainScreen(
                                             playerState = playerState,
                                             isFullscreen = isFullscreen,
                                             resizeMode = resizeMode,
+                                            availableQualities = availableQualities,
+                                            selectedQuality = selectedQuality,
+                                            activeVideoHeight = activeVideoHeight,
                                             onPlayPauseToggle = {
                                                 if (playerState.isPlaying) {
                                                     playerViewModel.pause()
@@ -443,6 +449,9 @@ fun MainScreen(
                                             onToggleFullscreen = { isFullscreen = !isFullscreen },
                                             onPlaybackSpeedChange = { speed ->
                                                 playerViewModel.setPlaybackSpeed(speed)
+                                            },
+                                            onSelectQuality = { quality ->
+                                                playerViewModel.selectQuality(quality)
                                             },
                                             onToggleResizeMode = {
                                                 resizeMode =

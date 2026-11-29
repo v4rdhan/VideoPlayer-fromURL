@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay5
@@ -90,6 +91,12 @@ private const val SWIPE_THRESHOLD_DP  = 60
 
 private val PLAYBACK_SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
+private enum class SettingsSubMenu {
+    NONE,
+    SPEED,
+    QUALITY,
+}
+
 // ── Main composable ────────────────────────────────────────────────────────────
 
 @OptIn(UnstableApi::class)
@@ -99,10 +106,14 @@ fun YouTubePlayerControls(
     playerState: PlayerState,
     isFullscreen: Boolean,
     resizeMode: Int,
+    availableQualities: List<VideoQualityOption>,
+    selectedQuality: VideoQualityOption,
+    activeVideoHeight: Int?,
     onPlayPauseToggle: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onToggleFullscreen: () -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
+    onSelectQuality: (VideoQualityOption) -> Unit,
     onToggleResizeMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -118,7 +129,7 @@ fun YouTubePlayerControls(
     var feedbackCounter  by remember { mutableIntStateOf(0) }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showSpeedPicker   by remember { mutableStateOf(false) }
+    var settingsSubMenu   by remember { mutableStateOf(SettingsSubMenu.NONE) }
 
     val viewConfig = LocalViewConfiguration.current
 
@@ -297,7 +308,7 @@ fun YouTubePlayerControls(
                 // Top-right Settings button
                 IconButton(
                     onClick = {
-                        showSpeedPicker = false
+                        settingsSubMenu = SettingsSubMenu.NONE
                         showSettingsSheet = true
                         interactionCounter++
                     },
@@ -438,34 +449,54 @@ fun YouTubePlayerControls(
         ModalBottomSheet(
             onDismissRequest = {
                 showSettingsSheet = false
-                showSpeedPicker = false
+                settingsSubMenu = SettingsSubMenu.NONE
                 interactionCounter++
             },
             sheetState = sheetState,
             containerColor = YouTubeSurface,
             contentColor = YouTubeOnSurface,
         ) {
-            if (!showSpeedPicker) {
-                SettingsMainMenu(
-                    playbackSpeed = playerState.playbackSpeed,
-                    resizeMode = resizeMode,
-                    onPlaybackSpeedClick = { showSpeedPicker = true },
-                    onToggleResizeMode = {
-                        onToggleResizeMode()
-                        interactionCounter++
-                    },
-                )
-            } else {
-                PlaybackSpeedPicker(
-                    currentSpeed = playerState.playbackSpeed,
-                    onBack = { showSpeedPicker = false },
-                    onSelectSpeed = { speed ->
-                        onPlaybackSpeedChange(speed)
-                        showSpeedPicker = false
-                        showSettingsSheet = false
-                        interactionCounter++
-                    },
-                )
+            when (settingsSubMenu) {
+                SettingsSubMenu.NONE -> {
+                    SettingsMainMenu(
+                        playbackSpeed = playerState.playbackSpeed,
+                        resizeMode = resizeMode,
+                        selectedQuality = selectedQuality,
+                        activeVideoHeight = activeVideoHeight,
+                        onQualityClick = { settingsSubMenu = SettingsSubMenu.QUALITY },
+                        onPlaybackSpeedClick = { settingsSubMenu = SettingsSubMenu.SPEED },
+                        onToggleResizeMode = {
+                            onToggleResizeMode()
+                            interactionCounter++
+                        },
+                    )
+                }
+                SettingsSubMenu.SPEED -> {
+                    PlaybackSpeedPicker(
+                        currentSpeed = playerState.playbackSpeed,
+                        onBack = { settingsSubMenu = SettingsSubMenu.NONE },
+                        onSelectSpeed = { speed ->
+                            onPlaybackSpeedChange(speed)
+                            settingsSubMenu = SettingsSubMenu.NONE
+                            showSettingsSheet = false
+                            interactionCounter++
+                        },
+                    )
+                }
+                SettingsSubMenu.QUALITY -> {
+                    VideoQualityPicker(
+                        qualities = availableQualities,
+                        selectedQuality = selectedQuality,
+                        activeVideoHeight = activeVideoHeight,
+                        onBack = { settingsSubMenu = SettingsSubMenu.NONE },
+                        onSelectQuality = { quality ->
+                            onSelectQuality(quality)
+                            settingsSubMenu = SettingsSubMenu.NONE
+                            showSettingsSheet = false
+                            interactionCounter++
+                        },
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -479,13 +510,36 @@ fun YouTubePlayerControls(
 private fun SettingsMainMenu(
     playbackSpeed: Float,
     resizeMode: Int,
+    selectedQuality: VideoQualityOption,
+    activeVideoHeight: Int?,
+    onQualityClick: () -> Unit,
     onPlaybackSpeedClick: () -> Unit,
     onToggleResizeMode: () -> Unit,
 ) {
+    val qualityLabel = when (selectedQuality) {
+        is VideoQualityOption.Auto -> if (activeVideoHeight != null) {
+            "Auto (${activeVideoHeight}p)"
+        } else {
+            "Auto"
+        }
+        is VideoQualityOption.Resolution -> selectedQuality.label
+    }
     val speedLabel = formatSpeedLabel(playbackSpeed)
     val fitLabel = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "Fill screen" else "Original"
 
     Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onQualityClick)
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(imageVector = Icons.Filled.HighQuality, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            Spacer(modifier = Modifier.width(16.dp))
+            Text(text = "Quality", color = Color.White, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text(text = qualityLabel, color = Color(0xFFAAAAAA), style = MaterialTheme.typography.bodySmall)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -509,6 +563,61 @@ private fun SettingsMainMenu(
             Spacer(modifier = Modifier.width(16.dp))
             Text(text = "Video fit", color = Color.White, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             Text(text = fitLabel, color = Color(0xFFAAAAAA), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun VideoQualityPicker(
+    qualities: List<VideoQualityOption>,
+    selectedQuality: VideoQualityOption,
+    activeVideoHeight: Int?,
+    onBack: () -> Unit,
+    onSelectQuality: (VideoQualityOption) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onBack)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(22.dp))
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(text = "Quality", color = Color.White, style = MaterialTheme.typography.titleMedium)
+        }
+        HorizontalDivider(color = Color(0xFF333333))
+        qualities.forEach { option ->
+            val isSelected = option == selectedQuality
+            val displayText = when (option) {
+                is VideoQualityOption.Auto -> if (activeVideoHeight != null) {
+                    "Auto (${activeVideoHeight}p)"
+                } else {
+                    "Auto"
+                }
+                is VideoQualityOption.Resolution -> option.label
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectQuality(option) }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isSelected) {
+                    Icon(imageVector = Icons.Filled.Check, contentDescription = "Selected", tint = Color.White, modifier = Modifier.size(20.dp))
+                } else {
+                    Spacer(modifier = Modifier.size(20.dp))
+                }
+                Spacer(modifier = Modifier.width(16.dp))
+                Text(
+                    text = displayText,
+                    color = if (isSelected) Color.White else Color(0xFFE0E0E0),
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
         }
     }
 }

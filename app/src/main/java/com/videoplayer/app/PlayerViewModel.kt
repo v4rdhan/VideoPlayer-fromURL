@@ -4,9 +4,12 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -22,6 +25,18 @@ private const val PREFS_NAME = "video_player_prefs"
 private const val KEY_RECENT_URLS = "recent_urls"
 private const val URL_SEPARATOR = "\n"
 private const val MAX_RECENT_URLS = 15
+
+sealed interface VideoQualityOption {
+    val label: String
+
+    data object Auto : VideoQualityOption {
+        override val label: String = "Auto"
+    }
+
+    data class Resolution(val height: Int) : VideoQualityOption {
+        override val label: String = "${height}p"
+    }
+}
 
 data class PlayerState(
     val videoUrl: String = DEFAULT_VIDEO_URL,
@@ -43,6 +58,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _recentUrls = MutableStateFlow(loadRecentUrlsFromPrefs())
     val recentUrls: StateFlow<List<String>> = _recentUrls.asStateFlow()
 
+    private val _availableQualities =
+        MutableStateFlow<List<VideoQualityOption>>(listOf(VideoQualityOption.Auto))
+    val availableQualities: StateFlow<List<VideoQualityOption>> = _availableQualities.asStateFlow()
+
+    private val _selectedQuality = MutableStateFlow<VideoQualityOption>(VideoQualityOption.Auto)
+    val selectedQuality: StateFlow<VideoQualityOption> = _selectedQuality.asStateFlow()
+
+    private val _activeVideoHeight = MutableStateFlow<Int?>(null)
+    val activeVideoHeight: StateFlow<Int?> = _activeVideoHeight.asStateFlow()
+
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build().also { player ->
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -53,6 +78,41 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val isBuffering = playbackState == Player.STATE_BUFFERING
                 val duration = player.duration.coerceAtLeast(0L)
                 _playerState.update { it.copy(isBuffering = isBuffering, duration = duration) }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val heights = linkedSetOf<Int>()
+                var selectedHeight: Int? = null
+
+                for (group in tracks.groups) {
+                    if (group.type == C.TRACK_TYPE_VIDEO) {
+                        for (i in 0 until group.length) {
+                            if (group.isTrackSupported(i)) {
+                                val height = group.getTrackFormat(i).height
+                                if (height > 0) {
+                                    heights.add(height)
+                                    if (group.isTrackSelected(i)) {
+                                        selectedHeight = height
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                _availableQualities.value = buildList {
+                    add(VideoQualityOption.Auto)
+                    heights.sortedDescending().forEach { add(VideoQualityOption.Resolution(it)) }
+                }
+                if (selectedHeight != null) {
+                    _activeVideoHeight.value = selectedHeight
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.height > 0) {
+                    _activeVideoHeight.value = videoSize.height
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -87,6 +147,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val trimmedUrl = url.trim()
         if (trimmedUrl.isBlank()) return
         saveRecentUrl(trimmedUrl)
+        _availableQualities.value = listOf(VideoQualityOption.Auto)
+        _activeVideoHeight.value = null
+        selectQuality(VideoQualityOption.Auto)
         _playerState.update { it.copy(videoUrl = trimmedUrl, error = null) }
         val mediaItem = MediaItem.fromUri(trimmedUrl)
         exoPlayer.setMediaItem(mediaItem)
@@ -94,9 +157,32 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         exoPlayer.playWhenReady = true
     }
 
+    fun selectQuality(option: VideoQualityOption) {
+        _selectedQuality.value = option
+        exoPlayer.trackSelectionParameters = when (option) {
+            is VideoQualityOption.Auto -> {
+                exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .clearVideoSizeConstraints()
+                    .setForceHighestSupportedBitrate(false)
+                    .build()
+            }
+            is VideoQualityOption.Resolution -> {
+                exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setMaxVideoSize(Int.MAX_VALUE, option.height)
+                    .setMinVideoSize(0, option.height)
+                    .build()
+            }
+        }
+    }
+
     fun stop() {
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        _availableQualities.value = listOf(VideoQualityOption.Auto)
+        _activeVideoHeight.value = null
+        selectQuality(VideoQualityOption.Auto)
         _playerState.update {
             it.copy(
                 isPlaying = false,
