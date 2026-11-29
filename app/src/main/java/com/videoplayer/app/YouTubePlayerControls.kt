@@ -70,20 +70,19 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-private enum class SeekDirection {
-    REWIND,
-    FORWARD,
-}
+// ── Constants ─────────────────────────────────────────────────────────────────
 
-private data class SeekFeedbackEvent(
-    val direction: SeekDirection,
-    val id: Int,
-)
+private enum class SeekDirection { REWIND, FORWARD }
+
+private data class SeekFeedbackEvent(val direction: SeekDirection, val id: Int)
 
 private const val SEEK_STEP_MS = 5_000L
 private const val AUTO_HIDE_DELAY_MS = 3_000L
+private const val POSITION_POLL_MS = 250L
 
 private val PLAYBACK_SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+// ── Main composable ────────────────────────────────────────────────────────────
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
@@ -99,30 +98,51 @@ fun YouTubePlayerControls(
     onToggleResizeMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // ── UI state ───────────────────────────────────────────────────────────
     var controlsVisible by remember { mutableStateOf(true) }
-    var interactionTrigger by remember { mutableIntStateOf(0) }
+
+    // Incremented by any user interaction to reset the auto-hide countdown
+    var interactionCounter by remember { mutableIntStateOf(0) }
+
+    // Scrub state — owned entirely in UI; only committed to player on release
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
+
+    // Local position updated at 250 ms while playing (smoother than ViewModel's 500 ms)
+    var localPositionMs by remember { mutableLongStateOf(playerState.currentPosition) }
+
+    // Double-tap feedback
     var seekFeedback by remember { mutableStateOf<SeekFeedbackEvent?>(null) }
     var feedbackCounter by remember { mutableIntStateOf(0) }
+
+    // Settings sheet
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showSpeedPicker by remember { mutableStateOf(false) }
 
-    // Auto-hide controls after 3 seconds of inactivity while playing
-    LaunchedEffect(
-        controlsVisible,
-        playerState.isPlaying,
-        interactionTrigger,
-        isScrubbing,
-        showSettingsSheet,
-    ) {
+    // ── 250 ms position poll (smooth seek bar while playing) ───────────────
+    // Pauses itself when scrubbing so the scrub thumb isn't jerked back.
+    LaunchedEffect(playerState.isPlaying) {
+        while (playerState.isPlaying) {
+            if (!isScrubbing) {
+                localPositionMs = playerState.currentPosition
+            }
+            delay(POSITION_POLL_MS)
+        }
+    }
+    // Keep local position in sync when not playing (e.g. after a seek while paused)
+    if (!playerState.isPlaying && !isScrubbing) {
+        localPositionMs = playerState.currentPosition
+    }
+
+    // ── Auto-hide: never hides while scrubbing or paused ──────────────────
+    LaunchedEffect(controlsVisible, playerState.isPlaying, isScrubbing, interactionCounter, showSettingsSheet) {
         if (controlsVisible && playerState.isPlaying && !isScrubbing && !showSettingsSheet) {
             delay(AUTO_HIDE_DELAY_MS)
             controlsVisible = false
         }
     }
 
-    // Auto-clear double-tap seek animation
+    // ── Auto-clear double-tap seek animation ───────────────────────────────
     LaunchedEffect(seekFeedback?.id) {
         if (seekFeedback != null) {
             delay(650L)
@@ -130,65 +150,75 @@ fun YouTubePlayerControls(
         }
     }
 
-    val displayedPosition = if (isScrubbing) scrubPositionMs else playerState.currentPosition
+    // The position shown in the scrubber / timestamp
+    val displayedPositionMs = if (isScrubbing) scrubPositionMs else localPositionMs
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .pointerInput(playerState.currentPosition, playerState.duration) {
-                detectTapGestures(
-                    onTap = {
-                        controlsVisible = !controlsVisible
-                        interactionTrigger++
-                    },
-                    onDoubleTap = { offset ->
-                        val width = size.width.toFloat()
-                        if (width <= 0f) return@detectTapGestures
-                        when {
-                            offset.x < width / 3f -> {
-                                val target = (playerState.currentPosition - SEEK_STEP_MS)
-                                    .coerceAtLeast(0L)
-                                onSeekTo(target)
-                                feedbackCounter++
-                                seekFeedback = SeekFeedbackEvent(SeekDirection.REWIND, feedbackCounter)
-                                interactionTrigger++
-                            }
-                            offset.x > width * 2f / 3f -> {
-                                val maxPos = if (playerState.duration > 0L) {
-                                    playerState.duration
-                                } else {
-                                    Long.MAX_VALUE
+    // ── Root container ─────────────────────────────────────────────────────
+    Box(modifier = modifier.fillMaxSize()) {
+
+        // ── LAYER 1: Tap/double-tap scrim (BEHIND all interactive children) ──
+        // This Box fills the full area but sits at the bottom of the z-order.
+        // It handles single-tap (toggle controls) and double-tap (seek ±5s).
+        // Interactive children placed in LAYER 2+ are drawn on top of it and
+        // receive touch events first — so they are never swallowed here.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(playerState.currentPosition, playerState.duration) {
+                    detectTapGestures(
+                        onTap = {
+                            controlsVisible = !controlsVisible
+                            interactionCounter++
+                        },
+                        onDoubleTap = { offset ->
+                            val width = size.width.toFloat()
+                            if (width <= 0f) return@detectTapGestures
+                            when {
+                                offset.x < width / 3f -> {
+                                    val target = (playerState.currentPosition - SEEK_STEP_MS)
+                                        .coerceAtLeast(0L)
+                                    onSeekTo(target)
+                                    feedbackCounter++
+                                    seekFeedback = SeekFeedbackEvent(SeekDirection.REWIND, feedbackCounter)
+                                    interactionCounter++
                                 }
-                                val target = (playerState.currentPosition + SEEK_STEP_MS)
-                                    .coerceAtMost(maxPos)
-                                onSeekTo(target)
-                                feedbackCounter++
-                                seekFeedback = SeekFeedbackEvent(SeekDirection.FORWARD, feedbackCounter)
-                                interactionTrigger++
+                                offset.x > width * 2f / 3f -> {
+                                    val maxPos = playerState.duration.coerceAtLeast(playerState.currentPosition)
+                                    val target = (playerState.currentPosition + SEEK_STEP_MS)
+                                        .coerceAtMost(maxPos)
+                                    onSeekTo(target)
+                                    feedbackCounter++
+                                    seekFeedback = SeekFeedbackEvent(SeekDirection.FORWARD, feedbackCounter)
+                                    interactionCounter++
+                                }
                             }
-                        }
-                    },
-                )
-            }
-    ) {
-        // ── Semi-transparent dark scrim + bottom bar + center play/pause ──
+                        },
+                    )
+                }
+        )
+
+        // ── LAYER 2: Controls overlay (scrim + buttons + seek bar) ───────────
+        // AnimatedVisibility wraps the dark scrim but the interactive children
+        // (IconButtons, scrubber) are placed directly in Box so their touch
+        // targets are always correct — they draw ABOVE the tap scrim.
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(animationSpec = tween(200)),
             exit = fadeOut(animationSpec = tween(250)),
             modifier = Modifier.fillMaxSize(),
         ) {
+            // Dark gradient scrim — purely visual, no gesture handling of its own
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
-                // Top-right Settings (gear) button
+                // ── Top-right Settings button ──────────────────────────────
                 IconButton(
                     onClick = {
                         showSpeedPicker = false
                         showSettingsSheet = true
-                        interactionTrigger++
+                        interactionCounter++
                     },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -203,25 +233,23 @@ fun YouTubePlayerControls(
                     )
                 }
 
-                // Center Play / Pause button (hidden while buffering)
+                // ── Center Play / Pause button (48 dp min touch target) ────
+                // Hidden while buffering — CircularProgressIndicator takes its place.
                 if (!playerState.isBuffering) {
                     IconButton(
                         onClick = {
                             onPlayPauseToggle()
-                            interactionTrigger++
+                            interactionCounter++
                         },
                         modifier = Modifier
                             .align(Alignment.Center)
+                            // 48 dp is Material's minimum recommended touch target
                             .size(64.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.55f)),
                     ) {
                         Icon(
-                            imageVector = if (playerState.isPlaying) {
-                                Icons.Filled.Pause
-                            } else {
-                                Icons.Filled.PlayArrow
-                            },
+                            imageVector = if (playerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             contentDescription = if (playerState.isPlaying) "Pause" else "Play",
                             tint = Color.White,
                             modifier = Modifier.size(40.dp),
@@ -229,14 +257,14 @@ fun YouTubePlayerControls(
                     }
                 }
 
-                // Bottom bar + pinned scrubber
+                // ── Bottom bar: timestamp + fullscreen + seek bar ──────────
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.70f))
                             )
                         )
                 ) {
@@ -247,7 +275,7 @@ fun YouTubePlayerControls(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "${formatTime(displayedPosition)} / ${formatTime(playerState.duration)}",
+                            text = "${formatTime(displayedPositionMs)} / ${formatTime(playerState.duration)}",
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
@@ -258,52 +286,48 @@ fun YouTubePlayerControls(
                         IconButton(
                             onClick = {
                                 onToggleFullscreen()
-                                interactionTrigger++
+                                interactionCounter++
                             },
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
-                                imageVector = if (isFullscreen) {
-                                    Icons.Filled.FullscreenExit
-                                } else {
-                                    Icons.Filled.Fullscreen
-                                },
-                                contentDescription = if (isFullscreen) {
-                                    "Exit fullscreen"
-                                } else {
-                                    "Enter fullscreen"
-                                },
+                                imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
                                 tint = Color.White,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
                     }
 
+                    // Seek bar — has its own independent gesture handling so the
+                    // tap-scrim in LAYER 1 never interferes with slider drags.
                     YouTubeScrubber(
-                        currentPositionMs = displayedPosition,
+                        currentPositionMs = displayedPositionMs,
                         bufferedPositionMs = playerState.bufferedPosition,
                         durationMs = playerState.duration,
                         isScrubbing = isScrubbing,
                         onScrubStart = { pos ->
                             isScrubbing = true
                             scrubPositionMs = pos
-                            interactionTrigger++
+                            interactionCounter++
                         },
                         onScrubMove = { pos ->
                             scrubPositionMs = pos
-                            interactionTrigger++
+                            // Don't increment interactionCounter here — it's
+                            // already prevented from hiding by isScrubbing==true
                         },
                         onScrubEnd = { pos ->
                             isScrubbing = false
-                            onSeekTo(pos)
-                            interactionTrigger++
+                            localPositionMs = pos          // snap local display
+                            onSeekTo(pos)                  // commit to player
+                            interactionCounter++
                         },
                     )
                 }
             }
         }
 
-        // ── Buffering spinner (always visible when buffering) ──────────────
+        // ── LAYER 3: Buffering spinner (always on top) ─────────────────────
         if (playerState.isBuffering) {
             CircularProgressIndicator(
                 color = YouTubeAccent,
@@ -314,7 +338,7 @@ fun YouTubePlayerControls(
             )
         }
 
-        // ── Double-tap seek feedback overlays ─────────────────────────────
+        // ── LAYER 4: Double-tap seek feedback animations ───────────────────
         DoubleTapSeekOverlay(
             visible = seekFeedback?.direction == SeekDirection.REWIND,
             feedbackId = seekFeedback?.id ?: 0,
@@ -336,13 +360,14 @@ fun YouTubePlayerControls(
         )
     }
 
+    // ── Settings bottom sheet (outside Box so it isn't clipped) ───────────
     if (showSettingsSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = {
                 showSettingsSheet = false
                 showSpeedPicker = false
-                interactionTrigger++
+                interactionCounter++
             },
             sheetState = sheetState,
             containerColor = YouTubeSurface,
@@ -355,7 +380,7 @@ fun YouTubePlayerControls(
                     onPlaybackSpeedClick = { showSpeedPicker = true },
                     onToggleResizeMode = {
                         onToggleResizeMode()
-                        interactionTrigger++
+                        interactionCounter++
                     },
                 )
             } else {
@@ -366,7 +391,7 @@ fun YouTubePlayerControls(
                         onPlaybackSpeedChange(speed)
                         showSpeedPicker = false
                         showSettingsSheet = false
-                        interactionTrigger++
+                        interactionCounter++
                     },
                 )
             }
@@ -374,6 +399,8 @@ fun YouTubePlayerControls(
         }
     }
 }
+
+// ── Settings menus ─────────────────────────────────────────────────────────────
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -384,11 +411,7 @@ private fun SettingsMainMenu(
     onToggleResizeMode: () -> Unit,
 ) {
     val speedLabel = formatSpeedLabel(playbackSpeed)
-    val fitLabel = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
-        "Fill screen"
-    } else {
-        "Original"
-    }
+    val fitLabel = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "Fill screen" else "Original"
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -411,11 +434,7 @@ private fun SettingsMainMenu(
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                text = speedLabel,
-                color = Color(0xFFAAAAAA),
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Text(text = speedLabel, color = Color(0xFFAAAAAA), style = MaterialTheme.typography.bodySmall)
         }
 
         Row(
@@ -438,11 +457,7 @@ private fun SettingsMainMenu(
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                text = fitLabel,
-                color = Color(0xFFAAAAAA),
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Text(text = fitLabel, color = Color(0xFFAAAAAA), style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -468,11 +483,7 @@ private fun PlaybackSpeedPicker(
                 modifier = Modifier.size(22.dp),
             )
             Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = "Playback speed",
-                color = Color.White,
-                style = MaterialTheme.typography.titleMedium,
-            )
+            Text(text = "Playback speed", color = Color.White, style = MaterialTheme.typography.titleMedium)
         }
 
         HorizontalDivider(color = Color(0xFF333333))
@@ -508,9 +519,113 @@ private fun PlaybackSpeedPicker(
     }
 }
 
-private fun formatSpeedLabel(speed: Float): String {
-    return if (speed == 1.0f) "Normal" else "${speed}x"
+// ── Seek bar ───────────────────────────────────────────────────────────────────
+
+@Composable
+private fun YouTubeScrubber(
+    currentPositionMs: Long,
+    bufferedPositionMs: Long,
+    durationMs: Long,
+    isScrubbing: Boolean,
+    onScrubStart: (Long) -> Unit,
+    onScrubMove: (Long) -> Unit,
+    onScrubEnd: (Long) -> Unit,
+) {
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val playedFraction = (currentPositionMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+    val bufferedFraction = (bufferedPositionMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+
+    fun offsetToPosition(x: Float, width: Int): Long {
+        if (width <= 0 || durationMs <= 0L) return 0L
+        return ((x / width.toFloat()).coerceIn(0f, 1f) * durationMs).toLong()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp)                              // generous hit-target height
+            // Tap to seek (single tap on the track)
+            .pointerInput(durationMs) {
+                detectTapGestures { offset ->
+                    val target = offsetToPosition(offset.x, size.width)
+                    onScrubEnd(target)
+                }
+            }
+            // Drag to scrub — independent of the outer tap-scrim detector
+            .pointerInput(durationMs) {
+                var latestPos = currentPositionMs
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        latestPos = offsetToPosition(offset.x, size.width)
+                        onScrubStart(latestPos)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        latestPos = offsetToPosition(change.position.x, size.width)
+                        onScrubMove(latestPos)
+                    },
+                    onDragEnd = { onScrubEnd(latestPos) },
+                    onDragCancel = { onScrubEnd(latestPos) },
+                )
+            },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+        ) {
+            val trackY = size.height - 3.dp.toPx()
+            val trackStroke = if (isScrubbing) 4.dp.toPx() else 3.dp.toPx()
+            val thumbRadius = if (isScrubbing) 7.dp.toPx() else 5.dp.toPx()
+            val w = size.width
+
+            // Background track
+            drawLine(
+                color = Color.White.copy(alpha = 0.30f),
+                start = Offset(0f, trackY),
+                end = Offset(w, trackY),
+                strokeWidth = trackStroke,
+                cap = StrokeCap.Butt,
+            )
+
+            // Buffered (light gray)
+            if (bufferedFraction > 0f) {
+                drawLine(
+                    color = Color(0xFFBDBDBD),
+                    start = Offset(0f, trackY),
+                    end = Offset(w * bufferedFraction, trackY),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Butt,
+                )
+            }
+
+            // Played (YouTube red)
+            val playedX = w * playedFraction
+            if (playedFraction > 0f) {
+                drawLine(
+                    color = YouTubeAccent,
+                    start = Offset(0f, trackY),
+                    end = Offset(playedX, trackY),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Butt,
+                )
+            }
+
+            // Scrubber thumb
+            drawCircle(
+                color = YouTubeAccent,
+                radius = thumbRadius,
+                center = Offset(
+                    playedX.coerceIn(thumbRadius, (w - thumbRadius).coerceAtLeast(thumbRadius)),
+                    trackY,
+                ),
+            )
+        }
+    }
 }
+
+// ── Double-tap seek animation ──────────────────────────────────────────────────
 
 @Composable
 private fun DoubleTapSeekOverlay(
@@ -570,109 +685,10 @@ private fun DoubleTapSeekOverlay(
     }
 }
 
-@Composable
-private fun YouTubeScrubber(
-    currentPositionMs: Long,
-    bufferedPositionMs: Long,
-    durationMs: Long,
-    isScrubbing: Boolean,
-    onScrubStart: (Long) -> Unit,
-    onScrubMove: (Long) -> Unit,
-    onScrubEnd: (Long) -> Unit,
-) {
-    val safeDuration = durationMs.coerceAtLeast(1L)
-    val playedFraction = (currentPositionMs.toFloat() / safeDuration).coerceIn(0f, 1f)
-    val bufferedFraction = (bufferedPositionMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+// ── Helpers ────────────────────────────────────────────────────────────────────
 
-    fun offsetToPosition(x: Float, width: Int): Long {
-        if (width <= 0 || durationMs <= 0L) return 0L
-        val fraction = (x / width.toFloat()).coerceIn(0f, 1f)
-        return (fraction * durationMs).toLong()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(20.dp)
-            .pointerInput(durationMs) {
-                detectTapGestures { offset ->
-                    val target = offsetToPosition(offset.x, size.width)
-                    onScrubEnd(target)
-                }
-            }
-            .pointerInput(durationMs) {
-                var latestPos = currentPositionMs
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        latestPos = offsetToPosition(offset.x, size.width)
-                        onScrubStart(latestPos)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        latestPos = offsetToPosition(change.position.x, size.width)
-                        onScrubMove(latestPos)
-                    },
-                    onDragEnd = {
-                        onScrubEnd(latestPos)
-                    },
-                    onDragCancel = {
-                        onScrubEnd(latestPos)
-                    },
-                )
-            },
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(14.dp)
-        ) {
-            val trackY = size.height - 3.dp.toPx()
-            val trackStroke = if (isScrubbing) 4.dp.toPx() else 3.dp.toPx()
-            val thumbRadius = if (isScrubbing) 7.dp.toPx() else 5.dp.toPx()
-            val width = size.width
-
-            // Background track
-            drawLine(
-                color = Color.White.copy(alpha = 0.30f),
-                start = Offset(0f, trackY),
-                end = Offset(width, trackY),
-                strokeWidth = trackStroke,
-                cap = StrokeCap.Butt,
-            )
-
-            // Buffered progress (light gray)
-            if (bufferedFraction > 0f) {
-                drawLine(
-                    color = Color(0xFFBDBDBD),
-                    start = Offset(0f, trackY),
-                    end = Offset(width * bufferedFraction, trackY),
-                    strokeWidth = trackStroke,
-                    cap = StrokeCap.Butt,
-                )
-            }
-
-            // Played progress (YouTube red)
-            val playedX = width * playedFraction
-            if (playedFraction > 0f) {
-                drawLine(
-                    color = YouTubeAccent,
-                    start = Offset(0f, trackY),
-                    end = Offset(playedX, trackY),
-                    strokeWidth = trackStroke,
-                    cap = StrokeCap.Butt,
-                )
-            }
-
-            // Scrubber thumb
-            drawCircle(
-                color = YouTubeAccent,
-                radius = thumbRadius,
-                center = Offset(playedX.coerceIn(thumbRadius, (width - thumbRadius).coerceAtLeast(thumbRadius)), trackY),
-            )
-        }
-    }
-}
+private fun formatSpeedLabel(speed: Float): String =
+    if (speed == 1.0f) "Normal" else "${speed}x"
 
 private fun formatTime(ms: Long): String {
     val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
