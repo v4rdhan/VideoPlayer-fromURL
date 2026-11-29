@@ -90,6 +90,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -120,6 +125,7 @@ fun MainScreen(
     val availableQualities by playerViewModel.availableQualities.collectAsStateWithLifecycle()
     val selectedQuality by playerViewModel.selectedQuality.collectAsStateWithLifecycle()
     val activeVideoHeight by playerViewModel.activeVideoHeight.collectAsStateWithLifecycle()
+    val activeYouTubeVideoId by playerViewModel.activeYouTubeVideoId.collectAsStateWithLifecycle()
 
     var urlInput by rememberSaveable { mutableStateOf(DEFAULT_VIDEO_URL) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
@@ -416,6 +422,7 @@ fun MainScreen(
                                 VideoPlayerSurface(
                                     playerViewModel = playerViewModel,
                                     resizeMode = resizeMode,
+                                    activeYouTubeVideoId = activeYouTubeVideoId,
                                 )
 
                                 if (isFullscreen || dragProgress < 0.25f) {
@@ -659,25 +666,82 @@ private fun RecentUrlRow(
 private fun VideoPlayerSurface(
     playerViewModel: PlayerViewModel,
     resizeMode: Int,
+    activeYouTubeVideoId: String?,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Remember the PlayerView to avoid recreating it on recomposition
-    val playerView = remember {
-        PlayerView(context).apply {
-            useController = false          // We build our own overlay
-            player = playerViewModel.exoPlayer
-            this.resizeMode = resizeMode
+    if (activeYouTubeVideoId != null) {
+        val youTubePlayerView = remember {
+            YouTubePlayerView(context).apply {
+                enableAutomaticInitialization = false
+                val options = IFramePlayerOptions.Builder(context)
+                    .controls(0)
+                    .build()
+                initialize(
+                    object : AbstractYouTubePlayerListener() {
+                        override fun onReady(youTubePlayer: YouTubePlayer) {
+                            playerViewModel.attachYouTubePlayer(youTubePlayer)
+                        }
+
+                        override fun onStateChange(
+                            youTubePlayer: YouTubePlayer,
+                            state: PlayerConstants.PlayerState,
+                        ) {
+                            playerViewModel.onYouTubeStateChanged(state)
+                        }
+
+                        override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
+                            playerViewModel.onYouTubeCurrentSecond(second)
+                        }
+
+                        override fun onVideoDuration(youTubePlayer: YouTubePlayer, duration: Float) {
+                            playerViewModel.onYouTubeVideoDuration(duration)
+                        }
+
+                        override fun onError(
+                            youTubePlayer: YouTubePlayer,
+                            error: PlayerConstants.PlayerError,
+                        ) {
+                            playerViewModel.onYouTubeError(error)
+                        }
+                    },
+                    options,
+                )
+            }
         }
+
+        DisposableEffect(lifecycleOwner, youTubePlayerView) {
+            lifecycleOwner.lifecycle.addObserver(youTubePlayerView)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(youTubePlayerView)
+                playerViewModel.detachYouTubePlayer()
+                youTubePlayerView.release()
+            }
+        }
+
+        AndroidView(
+            factory = { youTubePlayerView },
+            modifier = Modifier.fillMaxSize(),
+        )
+    } else {
+        // Remember the PlayerView to avoid recreating it on recomposition
+        val playerView = remember {
+            PlayerView(context).apply {
+                useController = false          // We build our own overlay
+                player = playerViewModel.exoPlayer
+                this.resizeMode = resizeMode
+            }
+        }
+
+        // Update player reference if it somehow changes (defensive)
+        playerView.player = playerViewModel.exoPlayer
+
+        AndroidView(
+            factory = { playerView },
+            update = { pv -> pv.resizeMode = resizeMode },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { pv -> pv.player = null },
+        )
     }
-
-    // Update player reference if it somehow changes (defensive)
-    playerView.player = playerViewModel.exoPlayer
-
-    AndroidView(
-        factory = { playerView },
-        update = { pv -> pv.resizeMode = resizeMode },
-        modifier = Modifier.fillMaxSize(),
-        onRelease = { pv -> pv.player = null },
-    )
 }

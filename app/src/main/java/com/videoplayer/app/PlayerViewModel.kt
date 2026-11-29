@@ -11,6 +11,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +27,14 @@ private const val PREFS_NAME = "video_player_prefs"
 private const val KEY_RECENT_URLS = "recent_urls"
 private const val URL_SEPARATOR = "\n"
 private const val MAX_RECENT_URLS = 15
+
+private val YOUTUBE_ID_REGEX = Regex(
+    "(?:youtube\\.com/(?:watch\\?(?:.*&)?v=|shorts/|embed/)|youtu\\.be/)([A-Za-z0-9_-]{11})"
+)
+
+fun extractYouTubeVideoId(url: String): String? {
+    return YOUTUBE_ID_REGEX.find(url.trim())?.groupValues?.getOrNull(1)
+}
 
 sealed interface VideoQualityOption {
     val label: String
@@ -67,6 +77,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _activeVideoHeight = MutableStateFlow<Int?>(null)
     val activeVideoHeight: StateFlow<Int?> = _activeVideoHeight.asStateFlow()
+
+    private val _activeYouTubeVideoId = MutableStateFlow<String?>(null)
+    val activeYouTubeVideoId: StateFlow<String?> = _activeYouTubeVideoId.asStateFlow()
+
+    private var youTubePlayer: YouTubePlayer? = null
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build().also { player ->
         player.addListener(object : Player.Listener {
@@ -131,17 +146,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         positionPollingJob?.cancel()
         positionPollingJob = viewModelScope.launch {
             while (isActive) {
-                _playerState.update {
-                    it.copy(
-                        currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L),
-                        bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L),
-                        duration = exoPlayer.duration.coerceAtLeast(0L),
-                    )
+                if (_activeYouTubeVideoId.value == null) {
+                    _playerState.update {
+                        it.copy(
+                            currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L),
+                            bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L),
+                            duration = exoPlayer.duration.coerceAtLeast(0L),
+                        )
+                    }
                 }
                 delay(500L)
             }
         }
     }
+
+    fun loadUrl(url: String) = loadVideo(url)
 
     fun loadVideo(url: String) {
         val trimmedUrl = url.trim()
@@ -150,11 +169,75 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _availableQualities.value = listOf(VideoQualityOption.Auto)
         _activeVideoHeight.value = null
         selectQuality(VideoQualityOption.Auto)
-        _playerState.update { it.copy(videoUrl = trimmedUrl, error = null) }
-        val mediaItem = MediaItem.fromUri(trimmedUrl)
-        exoPlayer.setMediaItem(mediaItem)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+
+        val youtubeId = extractYouTubeVideoId(trimmedUrl)
+        if (youtubeId != null) {
+            exoPlayer.pause()
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            _activeYouTubeVideoId.value = youtubeId
+            _playerState.update {
+                it.copy(
+                    videoUrl = trimmedUrl,
+                    isPlaying = false,
+                    isBuffering = true,
+                    currentPosition = 0L,
+                    duration = 0L,
+                    bufferedPosition = 0L,
+                    error = null,
+                )
+            }
+            youTubePlayer?.loadVideo(youtubeId, 0f)
+        } else {
+            _activeYouTubeVideoId.value = null
+            youTubePlayer = null
+            _playerState.update { it.copy(videoUrl = trimmedUrl, error = null) }
+            val mediaItem = MediaItem.fromUri(trimmedUrl)
+            exoPlayer.setMediaItem(mediaItem)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        }
+    }
+
+    fun attachYouTubePlayer(player: YouTubePlayer) {
+        youTubePlayer = player
+        _activeYouTubeVideoId.value?.let { videoId ->
+            player.loadVideo(videoId, 0f)
+        }
+    }
+
+    fun detachYouTubePlayer() {
+        youTubePlayer = null
+    }
+
+    fun onYouTubeStateChanged(state: PlayerConstants.PlayerState) {
+        when (state) {
+            PlayerConstants.PlayerState.PLAYING -> {
+                _playerState.update { it.copy(isPlaying = true, isBuffering = false) }
+            }
+            PlayerConstants.PlayerState.PAUSED,
+            PlayerConstants.PlayerState.ENDED,
+            PlayerConstants.PlayerState.VIDEO_CUED,
+            PlayerConstants.PlayerState.UNSTARTED -> {
+                _playerState.update { it.copy(isPlaying = false, isBuffering = false) }
+            }
+            PlayerConstants.PlayerState.BUFFERING -> {
+                _playerState.update { it.copy(isBuffering = true) }
+            }
+            else -> Unit
+        }
+    }
+
+    fun onYouTubeCurrentSecond(second: Float) {
+        _playerState.update { it.copy(currentPosition = (second * 1000L).toLong().coerceAtLeast(0L)) }
+    }
+
+    fun onYouTubeVideoDuration(duration: Float) {
+        _playerState.update { it.copy(duration = (duration * 1000L).toLong().coerceAtLeast(0L)) }
+    }
+
+    fun onYouTubeError(error: PlayerConstants.PlayerError) {
+        _playerState.update { it.copy(error = "YouTube error: ${error.name}", isBuffering = false) }
     }
 
     fun selectQuality(option: VideoQualityOption) {
@@ -178,6 +261,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stop() {
+        youTubePlayer?.pause()
+        youTubePlayer = null
+        _activeYouTubeVideoId.value = null
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         _availableQualities.value = listOf(VideoQualityOption.Auto)
@@ -211,20 +297,45 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun play() {
-        exoPlayer.play()
+        if (_activeYouTubeVideoId.value != null) {
+            youTubePlayer?.play()
+        } else {
+            exoPlayer.play()
+        }
     }
 
     fun pause() {
-        exoPlayer.pause()
+        if (_activeYouTubeVideoId.value != null) {
+            youTubePlayer?.pause()
+        } else {
+            exoPlayer.pause()
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        exoPlayer.setPlaybackSpeed(speed)
+        if (_activeYouTubeVideoId.value != null) {
+            val rate = when (speed) {
+                0.5f -> PlayerConstants.PlaybackRate.RATE_0_5
+                0.75f -> PlayerConstants.PlaybackRate.RATE_0_75
+                1.25f -> PlayerConstants.PlaybackRate.RATE_1_25
+                1.5f -> PlayerConstants.PlaybackRate.RATE_1_5
+                2.0f -> PlayerConstants.PlaybackRate.RATE_2
+                else -> PlayerConstants.PlaybackRate.RATE_1
+            }
+            youTubePlayer?.setPlaybackRate(rate)
+        } else {
+            exoPlayer.setPlaybackSpeed(speed)
+        }
         _playerState.update { it.copy(playbackSpeed = speed) }
     }
 
     fun seekTo(positionMs: Long) {
-        exoPlayer.seekTo(positionMs)
+        if (_activeYouTubeVideoId.value != null) {
+            youTubePlayer?.seekTo(positionMs / 1000f)
+            _playerState.update { it.copy(currentPosition = positionMs.coerceAtLeast(0L)) }
+        } else {
+            exoPlayer.seekTo(positionMs)
+        }
     }
 
     override fun onCleared() {
