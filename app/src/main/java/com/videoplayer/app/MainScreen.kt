@@ -2,6 +2,8 @@ package com.videoplayer.app
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.view.MotionEvent
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.tween
@@ -16,6 +18,9 @@ import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -63,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,8 +78,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -127,7 +135,9 @@ fun MainScreen(
     val activeVideoHeight by playerViewModel.activeVideoHeight.collectAsStateWithLifecycle()
     val activeYouTubeVideoId by playerViewModel.activeYouTubeVideoId.collectAsStateWithLifecycle()
 
-    var urlInput by rememberSaveable { mutableStateOf(DEFAULT_VIDEO_URL) }
+    var urlInput by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(DEFAULT_VIDEO_URL))
+    }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var isPlayerVisible by rememberSaveable { mutableStateOf(true) }
     var resizeMode by rememberSaveable { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
@@ -149,7 +159,7 @@ fun MainScreen(
     val loadAndExpand: (String) -> Unit = { url ->
         val trimmed = url.trim()
         if (trimmed.isNotBlank()) {
-            urlInput = trimmed
+            urlInput = TextFieldValue(trimmed, TextRange(trimmed.length))
             isPlayerVisible = true
             playerViewModel.loadVideo(trimmed)
             scope.launch {
@@ -262,7 +272,7 @@ fun MainScreen(
                     UrlInputCard(
                         urlInput = urlInput,
                         onUrlChange = { urlInput = it },
-                        onLoadClick = { loadAndExpand(urlInput) },
+                        onLoadClick = { loadAndExpand(urlInput.text) },
                         error = playerState.error,
                     )
                 }
@@ -556,11 +566,34 @@ fun MainScreen(
 
 @Composable
 private fun UrlInputCard(
-    urlInput: String,
-    onUrlChange: (String) -> Unit,
+    urlInput: TextFieldValue,
+    onUrlChange: (TextFieldValue) -> Unit,
     onLoadClick: () -> Unit,
     error: String?,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val currentUrlInput by rememberUpdatedState(urlInput)
+    val currentOnUrlChange by rememberUpdatedState(onUrlChange)
+
+    LaunchedEffect(isFocused) {
+        if (isFocused && currentUrlInput.text.isNotEmpty()) {
+            currentOnUrlChange(
+                currentUrlInput.copy(selection = TextRange(0, currentUrlInput.text.length))
+            )
+        }
+    }
+
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release && currentUrlInput.text.isNotEmpty()) {
+                currentOnUrlChange(
+                    currentUrlInput.copy(selection = TextRange(0, currentUrlInput.text.length))
+                )
+            }
+        }
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = YouTubeSurface),
         shape = RoundedCornerShape(12.dp),
@@ -575,6 +608,7 @@ private fun UrlInputCard(
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = onUrlChange,
+                    interactionSource = interactionSource,
                     modifier = Modifier.weight(1f),
                     placeholder = {
                         Text(
@@ -721,7 +755,22 @@ private fun VideoPlayerSurface(
         }
 
         AndroidView(
-            factory = { youTubePlayerView },
+            factory = { ctx ->
+                // Intercept touches before they reach YouTubePlayerView's internal WebView
+                // so Compose handles single-tap, double-tap, and swipe gestures uniformly.
+                object : FrameLayout(ctx) {
+                    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
+                    override fun onTouchEvent(event: MotionEvent?): Boolean = false
+                }.apply {
+                    addView(
+                        youTubePlayerView,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+            },
             modifier = Modifier.fillMaxSize(),
         )
     } else {
