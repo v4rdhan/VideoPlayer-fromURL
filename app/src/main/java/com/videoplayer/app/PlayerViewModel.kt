@@ -85,7 +85,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val captionsEnabled: StateFlow<Boolean> = _captionsEnabled.asStateFlow()
 
     private var youTubePlayer: YouTubePlayer? = null
-    private var pendingYouTubeStartSeconds: Float = 0f
+    private var youTubeCaptionsApplier: ((Boolean) -> Unit)? = null
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build().also { player ->
         player.addListener(object : Player.Listener {
@@ -143,6 +143,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var positionPollingJob: Job? = null
 
     init {
+        applyExoCaptionsPreference(false)
         startPositionPolling()
     }
 
@@ -159,7 +160,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
-                delay(500L)
+                delay(250L)
             }
         }
     }
@@ -172,7 +173,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         saveRecentUrl(trimmedUrl)
         _availableQualities.value = listOf(VideoQualityOption.Auto)
         _activeVideoHeight.value = null
-        pendingYouTubeStartSeconds = 0f
+        _captionsEnabled.value = false
         selectQuality(VideoQualityOption.Auto)
 
         val youtubeId = extractYouTubeVideoId(trimmedUrl)
@@ -196,7 +197,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             _activeYouTubeVideoId.value = null
             youTubePlayer = null
-            applyExoCaptionsPreference(_captionsEnabled.value)
+            youTubeCaptionsApplier = null
+            applyExoCaptionsPreference(false)
             _playerState.update { it.copy(videoUrl = trimmedUrl, error = null) }
             val mediaItem = MediaItem.fromUri(trimmedUrl)
             exoPlayer.setMediaItem(mediaItem)
@@ -207,11 +209,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun attachYouTubePlayer(player: YouTubePlayer) {
         youTubePlayer = player
-        val startSeconds = pendingYouTubeStartSeconds
-        pendingYouTubeStartSeconds = 0f
         _activeYouTubeVideoId.value?.let { videoId ->
-            player.loadVideo(videoId, startSeconds)
+            player.loadVideo(videoId, 0f)
         }
+    }
+
+    fun attachYouTubeCaptionsApplier(applier: ((Boolean) -> Unit)?) {
+        youTubeCaptionsApplier = applier
+    }
+
+    fun onYouTubeApiChange() {
+        youTubeCaptionsApplier?.invoke(_captionsEnabled.value)
     }
 
     fun onYouTubePlaybackQualityChanged(quality: PlayerConstants.PlaybackQuality) {
@@ -233,7 +241,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val next = !_captionsEnabled.value
         _captionsEnabled.value = next
         if (_activeYouTubeVideoId.value != null) {
-            pendingYouTubeStartSeconds = (_playerState.value.currentPosition / 1000f).coerceAtLeast(0f)
+            youTubeCaptionsApplier?.invoke(next)
         } else {
             applyExoCaptionsPreference(next)
         }
@@ -254,6 +262,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         when (state) {
             PlayerConstants.PlayerState.PLAYING -> {
                 _playerState.update { it.copy(isPlaying = true, isBuffering = false) }
+                youTubeCaptionsApplier?.invoke(_captionsEnabled.value)
             }
             PlayerConstants.PlayerState.PAUSED,
             PlayerConstants.PlayerState.ENDED,
@@ -303,12 +312,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun stop() {
         youTubePlayer?.pause()
         youTubePlayer = null
-        pendingYouTubeStartSeconds = 0f
+        youTubeCaptionsApplier = null
         _activeYouTubeVideoId.value = null
+        _captionsEnabled.value = false
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         _availableQualities.value = listOf(VideoQualityOption.Auto)
         _activeVideoHeight.value = null
+        applyExoCaptionsPreference(false)
         selectQuality(VideoQualityOption.Auto)
         _playerState.update {
             it.copy(

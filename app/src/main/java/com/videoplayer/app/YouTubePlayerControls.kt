@@ -130,7 +130,6 @@ fun YouTubePlayerControls(
 
     var isScrubbing      by remember { mutableStateOf(false) }
     var scrubPositionMs  by remember { mutableLongStateOf(0L) }
-    var localPositionMs  by remember { mutableLongStateOf(playerState.currentPosition) }
 
     var seekFeedback     by remember { mutableStateOf<SeekFeedbackEvent?>(null) }
     var feedbackCounter  by remember { mutableIntStateOf(0) }
@@ -139,17 +138,6 @@ fun YouTubePlayerControls(
     var settingsSubMenu   by remember { mutableStateOf(SettingsSubMenu.NONE) }
 
     val viewConfig = LocalViewConfiguration.current
-
-    // ── 250 ms position poll ───────────────────────────────────────────────
-    LaunchedEffect(playerState.isPlaying) {
-        while (playerState.isPlaying) {
-            if (!isScrubbing) localPositionMs = playerState.currentPosition
-            delay(POSITION_POLL_MS)
-        }
-    }
-    if (!playerState.isPlaying && !isScrubbing) {
-        localPositionMs = playerState.currentPosition
-    }
 
     // ── Auto-hide ──────────────────────────────────────────────────────────
     LaunchedEffect(controlsVisible, playerState.isPlaying, isScrubbing, interactionCounter, showSettingsSheet) {
@@ -167,7 +155,7 @@ fun YouTubePlayerControls(
         }
     }
 
-    val displayedPositionMs = if (isScrubbing) scrubPositionMs else localPositionMs
+    val displayedPositionMs = if (isScrubbing) scrubPositionMs else playerState.currentPosition
     val currentIsFullscreen by rememberUpdatedState(isFullscreen)
     val currentPlayerState by rememberUpdatedState(playerState)
     val currentOnToggleFullscreen by rememberUpdatedState(onToggleFullscreen)
@@ -441,7 +429,6 @@ fun YouTubePlayerControls(
                         },
                         onScrubEnd = { pos ->
                             isScrubbing = false
-                            localPositionMs = pos
                             onSeekTo(pos)
                             interactionCounter++
                         },

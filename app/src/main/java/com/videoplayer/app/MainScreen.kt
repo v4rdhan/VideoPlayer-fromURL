@@ -3,7 +3,9 @@ package com.videoplayer.app
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -65,7 +67,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -437,7 +438,6 @@ fun MainScreen(
                                     playerViewModel = playerViewModel,
                                     resizeMode = resizeMode,
                                     activeYouTubeVideoId = activeYouTubeVideoId,
-                                    captionsEnabled = captionsEnabled,
                                 )
 
                                 if (isFullscreen || dragProgress < 0.25f) {
@@ -735,96 +735,101 @@ private fun VideoPlayerSurface(
     playerViewModel: PlayerViewModel,
     resizeMode: Int,
     activeYouTubeVideoId: String?,
-    captionsEnabled: Boolean,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     if (activeYouTubeVideoId != null) {
-        key(captionsEnabled) {
-            val youTubePlayerView = remember {
-                YouTubePlayerView(context).apply {
+        val youTubePlayerView = remember {
+            YouTubePlayerView(context).apply {
+                isFocusable = false
+                isFocusableInTouchMode = false
+                enableAutomaticInitialization = false
+                val options = IFramePlayerOptions.Builder(context)
+                    .controls(0)
+                    .ccLoadPolicy(0)
+                    .build()
+                initialize(
+                    object : AbstractYouTubePlayerListener() {
+                        override fun onReady(youTubePlayer: YouTubePlayer) {
+                            playerViewModel.attachYouTubePlayer(youTubePlayer)
+                        }
+
+                        override fun onStateChange(
+                            youTubePlayer: YouTubePlayer,
+                            state: PlayerConstants.PlayerState,
+                        ) {
+                            playerViewModel.onYouTubeStateChanged(state)
+                        }
+
+                        override fun onApiChange(youTubePlayer: YouTubePlayer) {
+                            playerViewModel.onYouTubeApiChange()
+                        }
+
+                        override fun onPlaybackQualityChange(
+                            youTubePlayer: YouTubePlayer,
+                            playbackQuality: PlayerConstants.PlaybackQuality,
+                        ) {
+                            playerViewModel.onYouTubePlaybackQualityChanged(playbackQuality)
+                        }
+
+                        override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
+                            playerViewModel.onYouTubeCurrentSecond(second)
+                        }
+
+                        override fun onVideoDuration(youTubePlayer: YouTubePlayer, duration: Float) {
+                            playerViewModel.onYouTubeVideoDuration(duration)
+                        }
+
+                        override fun onError(
+                            youTubePlayer: YouTubePlayer,
+                            error: PlayerConstants.PlayerError,
+                        ) {
+                            playerViewModel.onYouTubeError(error)
+                        }
+                    },
+                    options,
+                )
+            }
+        }
+
+        DisposableEffect(lifecycleOwner, youTubePlayerView) {
+            lifecycleOwner.lifecycle.addObserver(youTubePlayerView)
+            playerViewModel.attachYouTubeCaptionsApplier { enabled ->
+                applyYouTubeCaptions(youTubePlayerView, enabled)
+            }
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(youTubePlayerView)
+                playerViewModel.attachYouTubeCaptionsApplier(null)
+                playerViewModel.detachYouTubePlayer()
+                youTubePlayerView.release()
+            }
+        }
+
+        AndroidView(
+            factory = { ctx ->
+                // Short-circuit touch dispatch & block descendant focus so YouTubePlayerView's
+                // internal WebView never steals touch-mode focus or swallows taps/drags.
+                object : FrameLayout(ctx) {
+                    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+                    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
+                    override fun onTouchEvent(event: MotionEvent?): Boolean = false
+                }.apply {
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     isFocusable = false
                     isFocusableInTouchMode = false
-                    enableAutomaticInitialization = false
-                    val options = IFramePlayerOptions.Builder(context)
-                        .controls(0)
-                        .ccLoadPolicy(if (captionsEnabled) 1 else 0)
-                        .build()
-                    initialize(
-                        object : AbstractYouTubePlayerListener() {
-                            override fun onReady(youTubePlayer: YouTubePlayer) {
-                                playerViewModel.attachYouTubePlayer(youTubePlayer)
-                            }
-
-                            override fun onStateChange(
-                                youTubePlayer: YouTubePlayer,
-                                state: PlayerConstants.PlayerState,
-                            ) {
-                                playerViewModel.onYouTubeStateChanged(state)
-                            }
-
-                            override fun onPlaybackQualityChange(
-                                youTubePlayer: YouTubePlayer,
-                                playbackQuality: PlayerConstants.PlaybackQuality,
-                            ) {
-                                playerViewModel.onYouTubePlaybackQualityChanged(playbackQuality)
-                            }
-
-                            override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
-                                playerViewModel.onYouTubeCurrentSecond(second)
-                            }
-
-                            override fun onVideoDuration(youTubePlayer: YouTubePlayer, duration: Float) {
-                                playerViewModel.onYouTubeVideoDuration(duration)
-                            }
-
-                            override fun onError(
-                                youTubePlayer: YouTubePlayer,
-                                error: PlayerConstants.PlayerError,
-                            ) {
-                                playerViewModel.onYouTubeError(error)
-                            }
-                        },
-                        options,
+                    isClickable = false
+                    addView(
+                        youTubePlayerView,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                        ),
                     )
                 }
-            }
-
-            DisposableEffect(lifecycleOwner, youTubePlayerView) {
-                lifecycleOwner.lifecycle.addObserver(youTubePlayerView)
-                onDispose {
-                    lifecycleOwner.lifecycle.removeObserver(youTubePlayerView)
-                    playerViewModel.detachYouTubePlayer()
-                    youTubePlayerView.release()
-                }
-            }
-
-            AndroidView(
-                factory = { ctx ->
-                    // Short-circuit touch dispatch & block descendant focus so YouTubePlayerView's
-                    // internal WebView never steals touch-mode focus or swallows taps/drags.
-                    object : FrameLayout(ctx) {
-                        override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
-                        override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
-                        override fun onTouchEvent(event: MotionEvent?): Boolean = false
-                    }.apply {
-                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                        isClickable = false
-                        addView(
-                            youTubePlayerView,
-                            FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                            ),
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
     } else {
         // Remember the PlayerView to avoid recreating it on recomposition
         val playerView = remember {
@@ -845,4 +850,55 @@ private fun VideoPlayerSurface(
             onRelease = { pv -> pv.player = null },
         )
     }
+}
+
+private fun findWebView(view: View): WebView? {
+    if (view is WebView) return view
+    if (view is ViewGroup) {
+        for (i in 0 until view.childCount) {
+            findWebView(view.getChildAt(i))?.let { return it }
+        }
+    }
+    return null
+}
+
+private fun applyYouTubeCaptions(youTubePlayerView: YouTubePlayerView, enabled: Boolean) {
+    val webView = findWebView(youTubePlayerView) ?: return
+    val script = if (enabled) {
+        """
+        (function() {
+          function enableCaptions() {
+            if (typeof player === 'undefined' || !player) return;
+            try {
+              if (player.loadModule) { player.loadModule('captions'); }
+              if (player.setOption && player.getOption) {
+                var tracks = player.getOption('captions', 'tracklist');
+                if (tracks && tracks.length > 0) {
+                  var preferred = tracks.find(function(t) {
+                    return t.languageCode && t.languageCode.indexOf('en') === 0;
+                  }) || tracks[0];
+                  player.setOption('captions', 'track', preferred);
+                } else {
+                  player.setOption('captions', 'track', { languageCode: 'en' });
+                }
+              }
+            } catch (e) {}
+          }
+          enableCaptions();
+          setTimeout(enableCaptions, 250);
+        })();
+        """.trimIndent()
+    } else {
+        """
+        (function() {
+          if (typeof player !== 'undefined' && player) {
+            try {
+              if (player.unloadModule) { player.unloadModule('captions'); player.unloadModule('cc'); }
+              if (player.setOption) { player.setOption('captions', 'track', {}); }
+            } catch (e) {}
+          }
+        })();
+        """.trimIndent()
+    }
+    webView.post { webView.evaluateJavascript(script, null) }
 }
