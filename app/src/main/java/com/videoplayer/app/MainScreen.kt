@@ -131,6 +131,10 @@ private val MINI_SWIPE_FULLSCREEN_THRESHOLD = 140.dp
 @Composable
 fun MainScreen(
     playerViewModel: PlayerViewModel = viewModel(),
+    isInPipMode: Boolean = false,
+    isPipSupported: Boolean = false,
+    onEnterPip: () -> Unit = {},
+    onPipEligibilityChanged: (Boolean) -> Unit = {},
 ) {
     val playerState by playerViewModel.playerState.collectAsStateWithLifecycle()
     val recentUrls by playerViewModel.recentUrls.collectAsStateWithLifecycle()
@@ -187,7 +191,12 @@ fun MainScreen(
         }
     }
 
-    LaunchedEffect(isFullscreen) {
+    LaunchedEffect(isPlayerVisible, playerState.isPlaying) {
+        onPipEligibilityChanged(isPlayerVisible && playerState.isPlaying)
+    }
+
+    LaunchedEffect(isFullscreen, isInPipMode) {
+        if (isInPipMode) return@LaunchedEffect
         val activity = context as? Activity ?: return@LaunchedEffect
         val window = activity.window
         val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -202,11 +211,13 @@ fun MainScreen(
         }
     }
 
-    // Lifecycle-aware pause when the app goes into the background
+    // Pause playback when the activity is actually stopped (backgrounded without PiP
+    // or when the user closes the PiP window). Do not pause on ON_PAUSE because Android
+    // delivers ON_PAUSE before onPictureInPictureModeChanged(true) on swipe-up to Home.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, playerViewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
+            if (event == Lifecycle.Event.ON_STOP) {
                 playerViewModel.pause()
             }
         }
@@ -214,11 +225,13 @@ fun MainScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val isImmersive = isFullscreen || isInPipMode
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(YouTubeBackground)
-            .then(if (isFullscreen) Modifier else Modifier.systemBarsPadding())
+            .then(if (isImmersive) Modifier else Modifier.systemBarsPadding())
     ) {
         val containerWidth = maxWidth
         val containerHeight = maxHeight
@@ -236,13 +249,13 @@ fun MainScreen(
             )
         }
 
-        val currentOffsetPx = if (isFullscreen) {
+        val currentOffsetPx = if (isImmersive) {
             0f
         } else {
             anchoredDraggableState.offset.takeIf { !it.isNaN() } ?: 0f
         }
 
-        val dragProgress = if (isFullscreen || !isPlayerVisible) {
+        val dragProgress = if (isImmersive || !isPlayerVisible) {
             1f
         } else {
             (currentOffsetPx / minimizedTopOffsetPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -260,7 +273,7 @@ fun MainScreen(
         }
 
         // ── Scrollable Feed (URL input card + Recent URLs) ────────────────
-        if (!isFullscreen) {
+        if (!isImmersive) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -314,23 +327,23 @@ fun MainScreen(
 
         // ── Draggable Video Player (Expanded 16:9 <-> 64dp Mini-player) ──
         if (isPlayerVisible) {
-            val currentPlayerHeight = if (isFullscreen) {
+            val currentPlayerHeight = if (isImmersive) {
                 containerHeight
             } else {
                 lerp(expandedHeight, MINI_PLAYER_HEIGHT, dragProgress)
             }
-            val currentVideoWidth = if (isFullscreen) {
+            val currentVideoWidth = if (isImmersive) {
                 containerWidth
             } else {
                 lerp(containerWidth, MINI_THUMBNAIL_WIDTH, dragProgress)
             }
 
-            val isMinimized = !isFullscreen &&
+            val isMinimized = !isImmersive &&
                 anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED
 
             Surface(
-                color = if (!isFullscreen && dragProgress > 0.35f) YouTubeSurface else Color.Black,
-                shadowElevation = if (!isFullscreen && dragProgress > 0.35f) 8.dp else 0.dp,
+                color = if (!isImmersive && dragProgress > 0.35f) YouTubeSurface else Color.Black,
+                shadowElevation = if (!isImmersive && dragProgress > 0.35f) 8.dp else 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(currentPlayerHeight)
@@ -338,11 +351,11 @@ fun MainScreen(
                     .anchoredDraggable(
                         state = anchoredDraggableState,
                         orientation = Orientation.Vertical,
-                        enabled = !isFullscreen && !isMinimized,
+                        enabled = !isImmersive && !isMinimized,
                     ),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    if (!isFullscreen && dragProgress > 0.5f) {
+                    if (!isImmersive && dragProgress > 0.5f) {
                         HorizontalDivider(color = Color(0xFF333333), thickness = 1.dp)
                     }
 
@@ -438,9 +451,10 @@ fun MainScreen(
                                     playerViewModel = playerViewModel,
                                     resizeMode = resizeMode,
                                     activeYouTubeVideoId = activeYouTubeVideoId,
+                                    keepYouTubeAliveInBackground = isInPipMode || playerState.isPlaying,
                                 )
 
-                                if (isFullscreen || dragProgress < 0.25f) {
+                                if (!isInPipMode && (isFullscreen || dragProgress < 0.25f)) {
                                     val controlsAlpha = if (isFullscreen) {
                                         1f
                                     } else {
@@ -460,6 +474,8 @@ fun MainScreen(
                                             activeVideoHeight = activeVideoHeight,
                                             captionsEnabled = captionsEnabled,
                                             isYouTube = activeYouTubeVideoId != null,
+                                            showPipButton = isPipSupported,
+                                            onEnterPip = onEnterPip,
                                             onPlayPauseToggle = {
                                                 if (playerState.isPlaying) {
                                                     playerViewModel.pause()
@@ -494,7 +510,7 @@ fun MainScreen(
                             }
 
                             // Mini-player info (visible when minimized)
-                            if (!isFullscreen && dragProgress > 0.35f) {
+                            if (!isImmersive && dragProgress > 0.35f) {
                                 val miniAlpha = ((dragProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
                                 Column(
                                     modifier = Modifier
@@ -525,7 +541,7 @@ fun MainScreen(
                         }
 
                         // Mini-player action buttons (kept outside tap/drag container)
-                        if (!isFullscreen && dragProgress > 0.35f) {
+                        if (!isImmersive && dragProgress > 0.35f) {
                             val miniAlpha = ((dragProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
                             Row(
                                 modifier = Modifier
@@ -735,6 +751,7 @@ private fun VideoPlayerSurface(
     playerViewModel: PlayerViewModel,
     resizeMode: Int,
     activeYouTubeVideoId: String?,
+    keepYouTubeAliveInBackground: Boolean,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -791,6 +808,10 @@ private fun VideoPlayerSurface(
                     options,
                 )
             }
+        }
+
+        LaunchedEffect(youTubePlayerView, keepYouTubeAliveInBackground) {
+            youTubePlayerView.enableBackgroundPlayback(keepYouTubeAliveInBackground)
         }
 
         DisposableEffect(lifecycleOwner, youTubePlayerView) {

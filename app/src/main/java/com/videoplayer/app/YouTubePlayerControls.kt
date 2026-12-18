@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay5
 import androidx.compose.material.icons.filled.Settings
@@ -115,6 +116,8 @@ fun YouTubePlayerControls(
     activeVideoHeight: Int?,
     captionsEnabled: Boolean,
     isYouTube: Boolean,
+    showPipButton: Boolean,
+    onEnterPip: () -> Unit,
     onPlayPauseToggle: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -300,13 +303,29 @@ fun YouTubePlayerControls(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
-                // Top-right CC toggle + Settings buttons
+                // Top-right PiP + CC toggle + Settings buttons
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (showPipButton) {
+                        IconButton(
+                            onClick = {
+                                onEnterPip()
+                                interactionCounter++
+                            },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PictureInPictureAlt,
+                                contentDescription = "Picture-in-Picture",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
                             onToggleCaptions()
