@@ -3,6 +3,7 @@ package com.videoplayer.app
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.MotionEvent
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -64,6 +65,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +73,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -134,6 +137,7 @@ fun MainScreen(
     val selectedQuality by playerViewModel.selectedQuality.collectAsStateWithLifecycle()
     val activeVideoHeight by playerViewModel.activeVideoHeight.collectAsStateWithLifecycle()
     val activeYouTubeVideoId by playerViewModel.activeYouTubeVideoId.collectAsStateWithLifecycle()
+    val captionsEnabled by playerViewModel.captionsEnabled.collectAsStateWithLifecycle()
 
     var urlInput by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(DEFAULT_VIDEO_URL))
@@ -433,6 +437,7 @@ fun MainScreen(
                                     playerViewModel = playerViewModel,
                                     resizeMode = resizeMode,
                                     activeYouTubeVideoId = activeYouTubeVideoId,
+                                    captionsEnabled = captionsEnabled,
                                 )
 
                                 if (isFullscreen || dragProgress < 0.25f) {
@@ -453,6 +458,8 @@ fun MainScreen(
                                             availableQualities = availableQualities,
                                             selectedQuality = selectedQuality,
                                             activeVideoHeight = activeVideoHeight,
+                                            captionsEnabled = captionsEnabled,
+                                            isYouTube = activeYouTubeVideoId != null,
                                             onPlayPauseToggle = {
                                                 if (playerState.isPlaying) {
                                                     playerViewModel.pause()
@@ -469,6 +476,9 @@ fun MainScreen(
                                             },
                                             onSelectQuality = { quality ->
                                                 playerViewModel.selectQuality(quality)
+                                            },
+                                            onToggleCaptions = {
+                                                playerViewModel.toggleCaptions()
                                             },
                                             onToggleResizeMode = {
                                                 resizeMode =
@@ -573,23 +583,34 @@ private fun UrlInputCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
+    var pendingSelectAll by remember { mutableStateOf(false) }
     val currentUrlInput by rememberUpdatedState(urlInput)
     val currentOnUrlChange by rememberUpdatedState(onUrlChange)
 
     LaunchedEffect(isFocused) {
-        if (isFocused && currentUrlInput.text.isNotEmpty()) {
-            currentOnUrlChange(
-                currentUrlInput.copy(selection = TextRange(0, currentUrlInput.text.length))
-            )
+        if (isFocused) {
+            pendingSelectAll = true
+            withFrameNanos { }
+            if (currentUrlInput.text.isNotEmpty()) {
+                currentOnUrlChange(
+                    currentUrlInput.copy(selection = TextRange(0, currentUrlInput.text.length))
+                )
+            }
+            pendingSelectAll = false
+        } else {
+            pendingSelectAll = false
         }
     }
 
     LaunchedEffect(interactionSource) {
         interactionSource.interactions.collect { interaction ->
-            if (interaction is PressInteraction.Release && currentUrlInput.text.isNotEmpty()) {
-                currentOnUrlChange(
-                    currentUrlInput.copy(selection = TextRange(0, currentUrlInput.text.length))
-                )
+            if (interaction is PressInteraction.Release) {
+                withFrameNanos { }
+                if (currentUrlInput.text.isNotEmpty() && currentUrlInput.selection.collapsed) {
+                    currentOnUrlChange(
+                        currentUrlInput.copy(selection = TextRange(0, currentUrlInput.text.length))
+                    )
+                }
             }
         }
     }
@@ -607,7 +628,20 @@ private fun UrlInputCard(
             ) {
                 OutlinedTextField(
                     value = urlInput,
-                    onValueChange = onUrlChange,
+                    onValueChange = { newValue ->
+                        val updated = if (
+                            pendingSelectAll &&
+                            newValue.text == currentUrlInput.text &&
+                            newValue.selection.collapsed &&
+                            newValue.text.isNotEmpty()
+                        ) {
+                            pendingSelectAll = false
+                            newValue.copy(selection = TextRange(0, newValue.text.length))
+                        } else {
+                            newValue
+                        }
+                        onUrlChange(updated)
+                    },
                     interactionSource = interactionSource,
                     modifier = Modifier.weight(1f),
                     placeholder = {
@@ -701,78 +735,96 @@ private fun VideoPlayerSurface(
     playerViewModel: PlayerViewModel,
     resizeMode: Int,
     activeYouTubeVideoId: String?,
+    captionsEnabled: Boolean,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     if (activeYouTubeVideoId != null) {
-        val youTubePlayerView = remember {
-            YouTubePlayerView(context).apply {
-                enableAutomaticInitialization = false
-                val options = IFramePlayerOptions.Builder(context)
-                    .controls(0)
-                    .build()
-                initialize(
-                    object : AbstractYouTubePlayerListener() {
-                        override fun onReady(youTubePlayer: YouTubePlayer) {
-                            playerViewModel.attachYouTubePlayer(youTubePlayer)
-                        }
+        key(captionsEnabled) {
+            val youTubePlayerView = remember {
+                YouTubePlayerView(context).apply {
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    enableAutomaticInitialization = false
+                    val options = IFramePlayerOptions.Builder(context)
+                        .controls(0)
+                        .ccLoadPolicy(if (captionsEnabled) 1 else 0)
+                        .build()
+                    initialize(
+                        object : AbstractYouTubePlayerListener() {
+                            override fun onReady(youTubePlayer: YouTubePlayer) {
+                                playerViewModel.attachYouTubePlayer(youTubePlayer)
+                            }
 
-                        override fun onStateChange(
-                            youTubePlayer: YouTubePlayer,
-                            state: PlayerConstants.PlayerState,
-                        ) {
-                            playerViewModel.onYouTubeStateChanged(state)
-                        }
+                            override fun onStateChange(
+                                youTubePlayer: YouTubePlayer,
+                                state: PlayerConstants.PlayerState,
+                            ) {
+                                playerViewModel.onYouTubeStateChanged(state)
+                            }
 
-                        override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
-                            playerViewModel.onYouTubeCurrentSecond(second)
-                        }
+                            override fun onPlaybackQualityChange(
+                                youTubePlayer: YouTubePlayer,
+                                playbackQuality: PlayerConstants.PlaybackQuality,
+                            ) {
+                                playerViewModel.onYouTubePlaybackQualityChanged(playbackQuality)
+                            }
 
-                        override fun onVideoDuration(youTubePlayer: YouTubePlayer, duration: Float) {
-                            playerViewModel.onYouTubeVideoDuration(duration)
-                        }
+                            override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
+                                playerViewModel.onYouTubeCurrentSecond(second)
+                            }
 
-                        override fun onError(
-                            youTubePlayer: YouTubePlayer,
-                            error: PlayerConstants.PlayerError,
-                        ) {
-                            playerViewModel.onYouTubeError(error)
-                        }
-                    },
-                    options,
-                )
-            }
-        }
+                            override fun onVideoDuration(youTubePlayer: YouTubePlayer, duration: Float) {
+                                playerViewModel.onYouTubeVideoDuration(duration)
+                            }
 
-        DisposableEffect(lifecycleOwner, youTubePlayerView) {
-            lifecycleOwner.lifecycle.addObserver(youTubePlayerView)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(youTubePlayerView)
-                playerViewModel.detachYouTubePlayer()
-                youTubePlayerView.release()
-            }
-        }
-
-        AndroidView(
-            factory = { ctx ->
-                // Intercept touches before they reach YouTubePlayerView's internal WebView
-                // so Compose handles single-tap, double-tap, and swipe gestures uniformly.
-                object : FrameLayout(ctx) {
-                    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
-                    override fun onTouchEvent(event: MotionEvent?): Boolean = false
-                }.apply {
-                    addView(
-                        youTubePlayerView,
-                        FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                        ),
+                            override fun onError(
+                                youTubePlayer: YouTubePlayer,
+                                error: PlayerConstants.PlayerError,
+                            ) {
+                                playerViewModel.onYouTubeError(error)
+                            }
+                        },
+                        options,
                     )
                 }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+            }
+
+            DisposableEffect(lifecycleOwner, youTubePlayerView) {
+                lifecycleOwner.lifecycle.addObserver(youTubePlayerView)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(youTubePlayerView)
+                    playerViewModel.detachYouTubePlayer()
+                    youTubePlayerView.release()
+                }
+            }
+
+            AndroidView(
+                factory = { ctx ->
+                    // Short-circuit touch dispatch & block descendant focus so YouTubePlayerView's
+                    // internal WebView never steals touch-mode focus or swallows taps/drags.
+                    object : FrameLayout(ctx) {
+                        override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+                        override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
+                        override fun onTouchEvent(event: MotionEvent?): Boolean = false
+                    }.apply {
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        isClickable = false
+                        addView(
+                            youTubePlayerView,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     } else {
         // Remember the PlayerView to avoid recreating it on recomposition
         val playerView = remember {

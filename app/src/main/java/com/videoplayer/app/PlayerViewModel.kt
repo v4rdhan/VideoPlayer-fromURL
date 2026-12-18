@@ -81,7 +81,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _activeYouTubeVideoId = MutableStateFlow<String?>(null)
     val activeYouTubeVideoId: StateFlow<String?> = _activeYouTubeVideoId.asStateFlow()
 
+    private val _captionsEnabled = MutableStateFlow(false)
+    val captionsEnabled: StateFlow<Boolean> = _captionsEnabled.asStateFlow()
+
     private var youTubePlayer: YouTubePlayer? = null
+    private var pendingYouTubeStartSeconds: Float = 0f
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build().also { player ->
         player.addListener(object : Player.Listener {
@@ -168,6 +172,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         saveRecentUrl(trimmedUrl)
         _availableQualities.value = listOf(VideoQualityOption.Auto)
         _activeVideoHeight.value = null
+        pendingYouTubeStartSeconds = 0f
         selectQuality(VideoQualityOption.Auto)
 
         val youtubeId = extractYouTubeVideoId(trimmedUrl)
@@ -191,6 +196,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             _activeYouTubeVideoId.value = null
             youTubePlayer = null
+            applyExoCaptionsPreference(_captionsEnabled.value)
             _playerState.update { it.copy(videoUrl = trimmedUrl, error = null) }
             val mediaItem = MediaItem.fromUri(trimmedUrl)
             exoPlayer.setMediaItem(mediaItem)
@@ -201,9 +207,43 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun attachYouTubePlayer(player: YouTubePlayer) {
         youTubePlayer = player
+        val startSeconds = pendingYouTubeStartSeconds
+        pendingYouTubeStartSeconds = 0f
         _activeYouTubeVideoId.value?.let { videoId ->
-            player.loadVideo(videoId, 0f)
+            player.loadVideo(videoId, startSeconds)
         }
+    }
+
+    fun onYouTubePlaybackQualityChanged(quality: PlayerConstants.PlaybackQuality) {
+        val height = when (quality) {
+            PlayerConstants.PlaybackQuality.SMALL -> 240
+            PlayerConstants.PlaybackQuality.MEDIUM -> 360
+            PlayerConstants.PlaybackQuality.LARGE -> 480
+            PlayerConstants.PlaybackQuality.HD720 -> 720
+            PlayerConstants.PlaybackQuality.HD1080 -> 1080
+            PlayerConstants.PlaybackQuality.HIGH_RES -> 2160
+            else -> null
+        }
+        if (height != null) {
+            _activeVideoHeight.value = height
+        }
+    }
+
+    fun toggleCaptions() {
+        val next = !_captionsEnabled.value
+        _captionsEnabled.value = next
+        if (_activeYouTubeVideoId.value != null) {
+            pendingYouTubeStartSeconds = (_playerState.value.currentPosition / 1000f).coerceAtLeast(0f)
+        } else {
+            applyExoCaptionsPreference(next)
+        }
+    }
+
+    private fun applyExoCaptionsPreference(enabled: Boolean) {
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
+            .build()
     }
 
     fun detachYouTubePlayer() {
@@ -263,6 +303,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun stop() {
         youTubePlayer?.pause()
         youTubePlayer = null
+        pendingYouTubeStartSeconds = 0f
         _activeYouTubeVideoId.value = null
         exoPlayer.stop()
         exoPlayer.clearMediaItems()

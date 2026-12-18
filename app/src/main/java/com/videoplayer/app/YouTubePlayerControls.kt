@@ -33,6 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.ClosedCaptionOff
 import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -58,6 +60,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,11 +113,14 @@ fun YouTubePlayerControls(
     availableQualities: List<VideoQualityOption>,
     selectedQuality: VideoQualityOption,
     activeVideoHeight: Int?,
+    captionsEnabled: Boolean,
+    isYouTube: Boolean,
     onPlayPauseToggle: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onToggleFullscreen: () -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
     onSelectQuality: (VideoQualityOption) -> Unit,
+    onToggleCaptions: () -> Unit,
     onToggleResizeMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -162,6 +168,10 @@ fun YouTubePlayerControls(
     }
 
     val displayedPositionMs = if (isScrubbing) scrubPositionMs else localPositionMs
+    val currentIsFullscreen by rememberUpdatedState(isFullscreen)
+    val currentPlayerState by rememberUpdatedState(playerState)
+    val currentOnToggleFullscreen by rememberUpdatedState(onToggleFullscreen)
+    val currentOnSeekTo by rememberUpdatedState(onSeekTo)
 
     // ── Root container ─────────────────────────────────────────────────────
     Box(modifier = modifier.fillMaxSize()) {
@@ -171,15 +181,15 @@ fun YouTubePlayerControls(
         //
         //  Strategy:
         //  • awaitEachGesture runs one gesture at a time (no overlap).
-        //  • On finger-down we record position & timestamp.
-        //  • On finger-up (waitForUpOrCancellation):
-        //      – If drag distance > touchSlop in Y → vertical swipe → fullscreen
+        //  • pointerInput(Unit) stays stable across position ticks so active
+        //    taps, double-taps, and vertical swipes are never cancelled mid-gesture.
+        //  • On finger-up:
+        //      – If drag distance > swipeThresholdPx in Y → vertical swipe → fullscreen
         //      – If drag distance > touchSlop in X → horizontal drag, ignore
         //      – Else → it's a tap:
         //          ∙ If a previous tap was within DOUBLE_TAP_WINDOW_MS AND
         //            the new tap is in the left/right third → double-tap seek
         //          ∙ Otherwise → single-tap: toggle controls IMMEDIATELY
-        //            (no wait — we fire on release, not on timeout)
         //  • We use PointerEventPass.Main so interactive children (buttons,
         //    scrubber) handle events on the Initial pass and consume them
         //    before this handler sees them → buttons are never blocked.
@@ -187,17 +197,13 @@ fun YouTubePlayerControls(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(
-                    isFullscreen,
-                    playerState.currentPosition,
-                    playerState.duration,
-                ) {
+                .pointerInput(Unit) {
                     val touchSlop = viewConfig.touchSlop
                     val swipeThresholdPx = with(this) { SWIPE_THRESHOLD_DP.dp.toPx() }
 
                     // Track last-tap to detect double-tap
-                    var lastTapTimeMs  = 0L
-                    var lastTapOffset  = Offset.Zero
+                    var lastTapTimeMs = 0L
+                    var lastTapOffset = Offset.Zero
 
                     awaitEachGesture {
                         // Wait for finger down (pass=Main, requireUnconsumed=false so
@@ -207,7 +213,6 @@ fun YouTubePlayerControls(
 
                         var upPosition = downPosition
                         var wasConsumedByChild = down.isConsumed
-                        var cancelled = false
 
                         while (true) {
                             val event = awaitPointerEvent(pass = PointerEventPass.Main)
@@ -221,7 +226,7 @@ fun YouTubePlayerControls(
                             }
                         }
 
-                        if (cancelled || wasConsumedByChild) return@awaitEachGesture
+                        if (wasConsumedByChild) return@awaitEachGesture
 
                         val dx = upPosition.x - downPosition.x
                         val dy = upPosition.y - downPosition.y
@@ -229,12 +234,12 @@ fun YouTubePlayerControls(
 
                         // ── Vertical swipe → fullscreen toggle ────────────
                         if (abs(dy) > abs(dx) && abs(dy) > swipeThresholdPx) {
-                            if (dy < 0 && !isFullscreen) {
+                            if (dy < 0 && !currentIsFullscreen) {
                                 // Swipe UP → enter fullscreen
-                                onToggleFullscreen()
-                            } else if (dy > 0 && isFullscreen) {
+                                currentOnToggleFullscreen()
+                            } else if (dy > 0 && currentIsFullscreen) {
                                 // Swipe DOWN → exit fullscreen
-                                onToggleFullscreen()
+                                currentOnToggleFullscreen()
                             }
                             // Reset tap tracking so a swipe never triggers a tap
                             lastTapTimeMs = 0L
@@ -252,21 +257,22 @@ fun YouTubePlayerControls(
                         if (isDoubleTap) {
                             // Double-tap → seek ±5s in left/right third
                             val width = size.width.toFloat()
+                            val latestState = currentPlayerState
                             if (width > 0f) {
                                 when {
                                     downPosition.x < width / 3f -> {
-                                        val target = (playerState.currentPosition - SEEK_STEP_MS)
+                                        val target = (latestState.currentPosition - SEEK_STEP_MS)
                                             .coerceAtLeast(0L)
-                                        onSeekTo(target)
+                                        currentOnSeekTo(target)
                                         feedbackCounter++
                                         seekFeedback = SeekFeedbackEvent(SeekDirection.REWIND, feedbackCounter)
                                         interactionCounter++
                                     }
                                     downPosition.x > width * 2f / 3f -> {
-                                        val maxPos = playerState.duration.coerceAtLeast(playerState.currentPosition)
-                                        val target = (playerState.currentPosition + SEEK_STEP_MS)
+                                        val maxPos = latestState.duration.coerceAtLeast(latestState.currentPosition)
+                                        val target = (latestState.currentPosition + SEEK_STEP_MS)
                                             .coerceAtMost(maxPos)
-                                        onSeekTo(target)
+                                        currentOnSeekTo(target)
                                         feedbackCounter++
                                         seekFeedback = SeekFeedbackEvent(SeekDirection.FORWARD, feedbackCounter)
                                         interactionCounter++
@@ -306,24 +312,50 @@ fun YouTubePlayerControls(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
-                // Top-right Settings button
-                IconButton(
-                    onClick = {
-                        settingsSubMenu = SettingsSubMenu.NONE
-                        showSettingsSheet = true
-                        interactionCounter++
-                    },
+                // Top-right CC toggle + Settings buttons
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(40.dp),
+                        .padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = "Playback settings",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    IconButton(
+                        onClick = {
+                            onToggleCaptions()
+                            interactionCounter++
+                        },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (captionsEnabled) {
+                                Icons.Filled.ClosedCaption
+                            } else {
+                                Icons.Filled.ClosedCaptionOff
+                            },
+                            contentDescription = if (captionsEnabled) {
+                                "Turn off subtitles"
+                            } else {
+                                "Turn on subtitles"
+                            },
+                            tint = if (captionsEnabled) Color.White else Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            settingsSubMenu = SettingsSubMenu.NONE
+                            showSettingsSheet = true
+                            interactionCounter++
+                        },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Playback settings",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
 
                 // Center Play / Pause (64 dp, min 48 dp touch target)
@@ -495,6 +527,7 @@ fun YouTubePlayerControls(
                         qualities = availableQualities,
                         selectedQuality = selectedQuality,
                         activeVideoHeight = activeVideoHeight,
+                        isYouTube = isYouTube,
                         onBack = { settingsSubMenu = SettingsSubMenu.NONE },
                         onSelectQuality = { quality ->
                             onSelectQuality(quality)
@@ -579,6 +612,7 @@ private fun VideoQualityPicker(
     qualities: List<VideoQualityOption>,
     selectedQuality: VideoQualityOption,
     activeVideoHeight: Int?,
+    isYouTube: Boolean,
     onBack: () -> Unit,
     onSelectQuality: (VideoQualityOption) -> Unit,
 ) {
@@ -625,6 +659,14 @@ private fun VideoQualityPicker(
                     style = MaterialTheme.typography.bodyLarge,
                 )
             }
+        }
+        if (isYouTube) {
+            Text(
+                text = "Quality is managed automatically by YouTube based on network and screen size.",
+                color = Color(0xFFAAAAAA),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
         }
     }
 }
