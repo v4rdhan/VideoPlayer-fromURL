@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.splineBasedDecay
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +20,8 @@ import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,6 +45,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -67,6 +71,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,7 +83,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -121,8 +128,10 @@ private enum class PlayerDockState {
     MINIMIZED,
 }
 
-private val MINI_PLAYER_HEIGHT = 64.dp
-private val MINI_THUMBNAIL_WIDTH = 114.dp
+private val DEFAULT_MINI_PLAYER_WIDTH = 200.dp
+private val MIN_MINI_PLAYER_WIDTH = 140.dp
+private val MINI_PLAYER_MARGIN = 12.dp
+private val MINI_PLAYER_CORNER_RADIUS = 12.dp
 private val MINI_SWIPE_UP_THRESHOLD = 24.dp
 private val MINI_SWIPE_FULLSCREEN_THRESHOLD = 140.dp
 
@@ -150,6 +159,7 @@ fun MainScreen(
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var isPlayerVisible by rememberSaveable { mutableStateOf(true) }
     var resizeMode by rememberSaveable { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var miniPlayerWidthDp by rememberSaveable { mutableFloatStateOf(DEFAULT_MINI_PLAYER_WIDTH.value) }
 
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -236,8 +246,14 @@ fun MainScreen(
         val containerWidth = maxWidth
         val containerHeight = maxHeight
         val expandedHeight = containerWidth * 9f / 16f
+        val maxMiniWidth = (containerWidth - MINI_PLAYER_MARGIN * 2).coerceAtLeast(MIN_MINI_PLAYER_WIDTH)
+        val miniWidth = miniPlayerWidthDp.dp.coerceIn(MIN_MINI_PLAYER_WIDTH, maxMiniWidth)
+        val miniHeight = miniWidth * 9f / 16f
         val minimizedTopOffsetPx = with(density) {
-            (containerHeight - MINI_PLAYER_HEIGHT).coerceAtLeast(0.dp).toPx()
+            (containerHeight - miniHeight - MINI_PLAYER_MARGIN).coerceAtLeast(0.dp).toPx()
+        }
+        val minimizedStartOffsetPx = with(density) {
+            (containerWidth - miniWidth - MINI_PLAYER_MARGIN).coerceAtLeast(0.dp).toPx()
         }
 
         SideEffect {
@@ -267,7 +283,7 @@ fun MainScreen(
             lerp(expandedHeight, 0.dp, dragProgress)
         }
         val feedBottomPadding = if (isPlayerVisible && dragProgress > 0.5f) {
-            MINI_PLAYER_HEIGHT + 8.dp
+            miniHeight + MINI_PLAYER_MARGIN + 12.dp
         } else {
             16.dp
         }
@@ -325,262 +341,281 @@ fun MainScreen(
             }
         }
 
-        // ── Draggable Video Player (Expanded 16:9 <-> 64dp Mini-player) ──
+        // ── Draggable Video Player (Expanded 16:9 <-> Floating PiP Mini-player) ──
         if (isPlayerVisible) {
+            val currentPlayerWidth = if (isImmersive) {
+                containerWidth
+            } else {
+                lerp(containerWidth, miniWidth, dragProgress)
+            }
             val currentPlayerHeight = if (isImmersive) {
                 containerHeight
             } else {
-                lerp(expandedHeight, MINI_PLAYER_HEIGHT, dragProgress)
+                lerp(expandedHeight, miniHeight, dragProgress)
             }
-            val currentVideoWidth = if (isImmersive) {
-                containerWidth
+            val currentOffsetXPx = if (isImmersive) {
+                0f
             } else {
-                lerp(containerWidth, MINI_THUMBNAIL_WIDTH, dragProgress)
+                minimizedStartOffsetPx * dragProgress
+            }
+            val currentCornerRadius = if (isImmersive) {
+                0.dp
+            } else {
+                lerp(0.dp, MINI_PLAYER_CORNER_RADIUS, dragProgress)
             }
 
             val isMinimized = !isImmersive &&
                 anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED
 
+            val currentMaxMiniWidth by rememberUpdatedState(maxMiniWidth)
+            val currentMiniWidth by rememberUpdatedState(miniWidth)
+
             Surface(
-                color = if (!isImmersive && dragProgress > 0.35f) YouTubeSurface else Color.Black,
-                shadowElevation = if (!isImmersive && dragProgress > 0.35f) 8.dp else 0.dp,
+                color = Color.Black,
+                shape = RoundedCornerShape(currentCornerRadius),
+                border = if (!isImmersive && dragProgress > 0.35f) {
+                    BorderStroke(1.dp, Color.White.copy(alpha = 0.16f * dragProgress))
+                } else {
+                    null
+                },
+                shadowElevation = if (!isImmersive && dragProgress > 0.35f) 12.dp else 0.dp,
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .width(currentPlayerWidth)
                     .height(currentPlayerHeight)
-                    .offset { IntOffset(0, currentOffsetPx.roundToInt()) }
+                    .offset { IntOffset(currentOffsetXPx.roundToInt(), currentOffsetPx.roundToInt()) }
                     .anchoredDraggable(
                         state = anchoredDraggableState,
                         orientation = Orientation.Vertical,
                         enabled = !isImmersive && !isMinimized,
                     ),
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (!isImmersive && dragProgress > 0.5f) {
-                        HorizontalDivider(color = Color(0xFF333333), thickness = 1.dp)
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        // Left + middle area: video surface + minimized title/status.
-                        // In Minimized mode, tapping expands to Expanded and swiping up > 24.dp
-                        // expands (or enters Fullscreen on a continuous > 140.dp upward swipe).
-                        // Play/Pause and Close buttons sit outside this area so they never conflict.
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .then(
-                                    if (isMinimized) {
-                                        Modifier
-                                            .pointerInput(Unit) {
-                                                detectTapGestures(
-                                                    onTap = {
-                                                        scope.launch {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .then(
+                            if (isMinimized) {
+                                Modifier
+                                    // Two-finger pinch-to-resize without interfering with single-finger tap/drag
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            do {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                val pressedCount = event.changes.count { it.pressed }
+                                                if (pressedCount >= 2) {
+                                                    val zoom = event.calculateZoom()
+                                                    if (zoom != 1f) {
+                                                        val updated = (currentMiniWidth * zoom)
+                                                            .coerceIn(MIN_MINI_PLAYER_WIDTH, currentMaxMiniWidth)
+                                                        miniPlayerWidthDp = updated.value
+                                                    }
+                                                    event.changes.forEach { it.consume() }
+                                                }
+                                            } while (event.changes.any { it.pressed })
+                                        }
+                                    }
+                                    .pointerInput(Unit) {
+                                        detectTapGestures(
+                                            onTap = {
+                                                scope.launch {
+                                                    anchoredDraggableState.animateTo(
+                                                        PlayerDockState.EXPANDED
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+                                    .pointerInput(Unit) {
+                                        val expandThresholdPx =
+                                            with(density) { MINI_SWIPE_UP_THRESHOLD.toPx() }
+                                        val fullscreenThresholdPx =
+                                            with(density) {
+                                                MINI_SWIPE_FULLSCREEN_THRESHOLD.toPx()
+                                            }
+                                        var totalDragY = 0f
+                                        detectVerticalDragGestures(
+                                            onDragStart = { totalDragY = 0f },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                totalDragY += dragAmount
+                                                anchoredDraggableState.dispatchRawDelta(
+                                                    dragAmount
+                                                )
+                                            },
+                                            onDragEnd = {
+                                                scope.launch {
+                                                    when {
+                                                        totalDragY < -fullscreenThresholdPx -> {
+                                                            anchoredDraggableState.animateTo(
+                                                                PlayerDockState.EXPANDED
+                                                            )
+                                                            isFullscreen = true
+                                                        }
+                                                        totalDragY < -expandThresholdPx -> {
                                                             anchoredDraggableState.animateTo(
                                                                 PlayerDockState.EXPANDED
                                                             )
                                                         }
-                                                    }
-                                                )
-                                            }
-                                            .pointerInput(Unit) {
-                                                val expandThresholdPx =
-                                                    with(density) { MINI_SWIPE_UP_THRESHOLD.toPx() }
-                                                val fullscreenThresholdPx =
-                                                    with(density) {
-                                                        MINI_SWIPE_FULLSCREEN_THRESHOLD.toPx()
-                                                    }
-                                                var totalDragY = 0f
-                                                detectVerticalDragGestures(
-                                                    onDragStart = { totalDragY = 0f },
-                                                    onVerticalDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        totalDragY += dragAmount
-                                                        anchoredDraggableState.dispatchRawDelta(
-                                                            dragAmount
-                                                        )
-                                                    },
-                                                    onDragEnd = {
-                                                        scope.launch {
-                                                            when {
-                                                                totalDragY < -fullscreenThresholdPx -> {
-                                                                    anchoredDraggableState.animateTo(
-                                                                        PlayerDockState.EXPANDED
-                                                                    )
-                                                                    isFullscreen = true
-                                                                }
-                                                                totalDragY < -expandThresholdPx -> {
-                                                                    anchoredDraggableState.animateTo(
-                                                                        PlayerDockState.EXPANDED
-                                                                    )
-                                                                }
-                                                                else -> {
-                                                                    anchoredDraggableState.animateTo(
-                                                                        PlayerDockState.MINIMIZED
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                    },
-                                                    onDragCancel = {
-                                                        scope.launch {
+                                                        else -> {
                                                             anchoredDraggableState.animateTo(
                                                                 PlayerDockState.MINIMIZED
                                                             )
                                                         }
-                                                    },
-                                                )
-                                            }
-                                    } else {
-                                        Modifier
-                                    }
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // Video surface (full width when expanded, small thumbnail when minimized)
-                            Box(
-                                modifier = Modifier
-                                    .width(currentVideoWidth)
-                                    .fillMaxHeight()
-                                    .background(Color.Black),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                VideoPlayerSurface(
-                                    playerViewModel = playerViewModel,
-                                    resizeMode = resizeMode,
-                                    activeYouTubeVideoId = activeYouTubeVideoId,
-                                    keepYouTubeAliveInBackground = isInPipMode || playerState.isPlaying,
-                                )
-
-                                if (!isInPipMode && (isFullscreen || dragProgress < 0.25f)) {
-                                    val controlsAlpha = if (isFullscreen) {
-                                        1f
-                                    } else {
-                                        (1f - dragProgress * 4f).coerceIn(0f, 1f)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .alpha(controlsAlpha)
-                                    ) {
-                                        YouTubePlayerControls(
-                                            playerState = playerState,
-                                            isFullscreen = isFullscreen,
-                                            resizeMode = resizeMode,
-                                            availableQualities = availableQualities,
-                                            selectedQuality = selectedQuality,
-                                            activeVideoHeight = activeVideoHeight,
-                                            captionsEnabled = captionsEnabled,
-                                            isYouTube = activeYouTubeVideoId != null,
-                                            showPipButton = isPipSupported,
-                                            onEnterPip = onEnterPip,
-                                            onPlayPauseToggle = {
-                                                if (playerState.isPlaying) {
-                                                    playerViewModel.pause()
-                                                } else {
-                                                    playerViewModel.play()
+                                                    }
                                                 }
                                             },
-                                            onSeekTo = { positionMs ->
-                                                playerViewModel.seekTo(positionMs)
-                                            },
-                                            onToggleFullscreen = { isFullscreen = !isFullscreen },
-                                            onPlaybackSpeedChange = { speed ->
-                                                playerViewModel.setPlaybackSpeed(speed)
-                                            },
-                                            onSelectQuality = { quality ->
-                                                playerViewModel.selectQuality(quality)
-                                            },
-                                            onToggleCaptions = {
-                                                playerViewModel.toggleCaptions()
-                                            },
-                                            onToggleResizeMode = {
-                                                resizeMode =
-                                                    if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
-                                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                                    } else {
-                                                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                                    }
+                                            onDragCancel = {
+                                                scope.launch {
+                                                    anchoredDraggableState.animateTo(
+                                                        PlayerDockState.MINIMIZED
+                                                    )
+                                                }
                                             },
                                         )
                                     }
-                                }
+                            } else {
+                                Modifier
                             }
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VideoPlayerSurface(
+                        playerViewModel = playerViewModel,
+                        resizeMode = resizeMode,
+                        activeYouTubeVideoId = activeYouTubeVideoId,
+                        keepYouTubeAliveInBackground = isInPipMode || playerState.isPlaying,
+                    )
 
-                            // Mini-player info (visible when minimized)
-                            if (!isImmersive && dragProgress > 0.35f) {
-                                val miniAlpha = ((dragProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .alpha(miniAlpha)
-                                        .padding(start = 10.dp, end = 4.dp),
-                                ) {
-                                    Text(
-                                        text = playerState.videoUrl,
-                                        color = YouTubeOnSurface,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = when {
-                                            playerState.isBuffering -> "Buffering…"
-                                            playerState.isPlaying -> "Playing"
-                                            else -> "Paused"
-                                        },
-                                        color = Color(0xFFAAAAAA),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
+                    if (!isInPipMode && (isFullscreen || dragProgress < 0.25f)) {
+                        val controlsAlpha = if (isFullscreen) {
+                            1f
+                        } else {
+                            (1f - dragProgress * 4f).coerceIn(0f, 1f)
                         }
-
-                        // Mini-player action buttons (kept outside tap/drag container)
-                        if (!isImmersive && dragProgress > 0.35f) {
-                            val miniAlpha = ((dragProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
-                            Row(
-                                modifier = Modifier
-                                    .alpha(miniAlpha)
-                                    .padding(end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        if (playerState.isPlaying) {
-                                            playerViewModel.pause()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(controlsAlpha)
+                        ) {
+                            YouTubePlayerControls(
+                                playerState = playerState,
+                                isFullscreen = isFullscreen,
+                                resizeMode = resizeMode,
+                                availableQualities = availableQualities,
+                                selectedQuality = selectedQuality,
+                                activeVideoHeight = activeVideoHeight,
+                                captionsEnabled = captionsEnabled,
+                                isYouTube = activeYouTubeVideoId != null,
+                                showPipButton = isPipSupported,
+                                onEnterPip = onEnterPip,
+                                onPlayPauseToggle = {
+                                    if (playerState.isPlaying) {
+                                        playerViewModel.pause()
+                                    } else {
+                                        playerViewModel.play()
+                                    }
+                                },
+                                onSeekTo = { positionMs ->
+                                    playerViewModel.seekTo(positionMs)
+                                },
+                                onToggleFullscreen = { isFullscreen = !isFullscreen },
+                                onPlaybackSpeedChange = { speed ->
+                                    playerViewModel.setPlaybackSpeed(speed)
+                                },
+                                onSelectQuality = { quality ->
+                                    playerViewModel.selectQuality(quality)
+                                },
+                                onToggleCaptions = {
+                                    playerViewModel.toggleCaptions()
+                                },
+                                onToggleResizeMode = {
+                                    resizeMode =
+                                        if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                         } else {
-                                            playerViewModel.play()
+                                            AspectRatioFrameLayout.RESIZE_MODE_FIT
                                         }
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = if (playerState.isPlaying) {
-                                            Icons.Filled.Pause
-                                        } else {
-                                            Icons.Filled.PlayArrow
-                                        },
-                                        contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                        tint = YouTubeOnSurface,
-                                    )
-                                }
+                                },
+                            )
+                        }
+                    }
 
-                                IconButton(
-                                    onClick = {
-                                        playerViewModel.stop()
-                                        isPlayerVisible = false
+                    // Minimal floating PiP-style overlay controls when minimized
+                    if (!isImmersive && dragProgress > 0.35f) {
+                        val miniAlpha = ((dragProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(miniAlpha)
+                        ) {
+                            // Top-right Close (X) button
+                            IconButton(
+                                onClick = {
+                                    playerViewModel.stop()
+                                    isPlayerVisible = false
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Dismiss player",
+                                    tint = YouTubeOnSurface,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+
+                            // Center Play/Pause button
+                            IconButton(
+                                onClick = {
+                                    if (playerState.isPlaying) {
+                                        playerViewModel.pause()
+                                    } else {
+                                        playerViewModel.play()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                            ) {
+                                Icon(
+                                    imageVector = if (playerState.isPlaying) {
+                                        Icons.Filled.Pause
+                                    } else {
+                                        Icons.Filled.PlayArrow
                                     },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Dismiss player",
-                                        tint = YouTubeOnSurface,
-                                    )
-                                }
+                                    contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                    tint = YouTubeOnSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+
+                            // Thin red progress bar along bottom edge
+                            val progress = if (playerState.duration > 0L) {
+                                (playerState.currentPosition.toFloat() / playerState.duration.toFloat())
+                                    .coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .background(Color.White.copy(alpha = 0.25f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(progress)
+                                        .fillMaxHeight()
+                                        .background(YouTubeAccent)
+                                )
                             }
                         }
                     }
