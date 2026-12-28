@@ -820,6 +820,8 @@ private fun VideoPlayerSurface(
                 val options = IFramePlayerOptions.Builder(context)
                     .controls(0)
                     .ccLoadPolicy(0)
+                    .rel(0)
+                    .ivLoadPolicy(3)
                     .build()
                 initialize(
                     object : AbstractYouTubePlayerListener() {

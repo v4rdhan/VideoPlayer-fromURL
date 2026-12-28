@@ -810,15 +810,6 @@ private fun DoubleTapSeekOverlay(
     isForward: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val rippleScale = remember { Animatable(0.75f) }
-
-    LaunchedEffect(feedbackId, visible) {
-        if (visible) {
-            rippleScale.snapTo(0.75f)
-            rippleScale.animateTo(1f, animationSpec = tween(220))
-        }
-    }
-
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180)),
@@ -828,16 +819,7 @@ private fun DoubleTapSeekOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(12.dp)
-                .clip(
-                    RoundedCornerShape(
-                        topStart    = if (isForward) 80.dp else 12.dp,
-                        bottomStart = if (isForward) 80.dp else 12.dp,
-                        topEnd      = if (isForward) 12.dp else 80.dp,
-                        bottomEnd   = if (isForward) 12.dp else 80.dp,
-                    )
-                )
-                .background(Color.White.copy(alpha = 0.18f * rippleScale.value)),
+                .padding(12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
