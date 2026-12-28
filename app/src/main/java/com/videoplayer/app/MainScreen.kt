@@ -9,6 +9,7 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.BorderStroke
@@ -22,8 +23,8 @@ import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -114,6 +115,7 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -132,8 +134,7 @@ private val DEFAULT_MINI_PLAYER_WIDTH = 200.dp
 private val MIN_MINI_PLAYER_WIDTH = 140.dp
 private val MINI_PLAYER_MARGIN = 12.dp
 private val MINI_PLAYER_CORNER_RADIUS = 12.dp
-private val MINI_SWIPE_UP_THRESHOLD = 24.dp
-private val MINI_SWIPE_FULLSCREEN_THRESHOLD = 140.dp
+private const val MINI_BACKDROP_TIMEOUT_MS = 3_000L
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalFoundationApi::class)
@@ -160,6 +161,10 @@ fun MainScreen(
     var isPlayerVisible by rememberSaveable { mutableStateOf(true) }
     var resizeMode by rememberSaveable { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var miniPlayerWidthDp by rememberSaveable { mutableFloatStateOf(DEFAULT_MINI_PLAYER_WIDTH.value) }
+    var miniPosXPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
+    var miniPosYPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
+    var miniBackdropVisible by remember { mutableStateOf(true) }
+    var miniInteractionCounter by remember { mutableIntStateOf(0) }
 
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -249,12 +254,14 @@ fun MainScreen(
         val maxMiniWidth = (containerWidth - MINI_PLAYER_MARGIN * 2).coerceAtLeast(MIN_MINI_PLAYER_WIDTH)
         val miniWidth = miniPlayerWidthDp.dp.coerceIn(MIN_MINI_PLAYER_WIDTH, maxMiniWidth)
         val miniHeight = miniWidth * 9f / 16f
-        val minimizedTopOffsetPx = with(density) {
-            (containerHeight - miniHeight - MINI_PLAYER_MARGIN).coerceAtLeast(0.dp).toPx()
-        }
-        val minimizedStartOffsetPx = with(density) {
-            (containerWidth - miniWidth - MINI_PLAYER_MARGIN).coerceAtLeast(0.dp).toPx()
-        }
+        val marginPx = with(density) { MINI_PLAYER_MARGIN.toPx() }
+        val maxMiniXPx = (with(density) { containerWidth.toPx() } - with(density) { miniWidth.toPx() } - marginPx)
+            .coerceAtLeast(marginPx)
+        val maxMiniYPx = (with(density) { containerHeight.toPx() } - with(density) { miniHeight.toPx() } - marginPx)
+            .coerceAtLeast(marginPx)
+        val minimizedTopOffsetPx = maxMiniYPx
+        val resolvedMiniXPx = (if (miniPosXPx.isNaN()) maxMiniXPx else miniPosXPx).coerceIn(marginPx, maxMiniXPx)
+        val resolvedMiniYPx = (if (miniPosYPx.isNaN()) maxMiniYPx else miniPosYPx).coerceIn(marginPx, maxMiniYPx)
 
         SideEffect {
             anchoredDraggableState.updateAnchors(
@@ -353,10 +360,22 @@ fun MainScreen(
             } else {
                 lerp(expandedHeight, miniHeight, dragProgress)
             }
+            val isMinimized = !isImmersive &&
+                anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED
+
             val currentOffsetXPx = if (isImmersive) {
                 0f
+            } else if (isMinimized) {
+                resolvedMiniXPx
             } else {
-                minimizedStartOffsetPx * dragProgress
+                resolvedMiniXPx * dragProgress
+            }
+            val currentOffsetYPx = if (isImmersive) {
+                0f
+            } else if (isMinimized) {
+                resolvedMiniYPx
+            } else {
+                currentOffsetPx
             }
             val currentCornerRadius = if (isImmersive) {
                 0.dp
@@ -364,11 +383,32 @@ fun MainScreen(
                 lerp(0.dp, MINI_PLAYER_CORNER_RADIUS, dragProgress)
             }
 
-            val isMinimized = !isImmersive &&
-                anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED
+            // Show the small translucent circle behind corner icons briefly on minimize/drag/pinch,
+            // then fade only the background away while keeping the icons visible and clickable.
+            LaunchedEffect(isMinimized) {
+                if (isMinimized) {
+                    miniBackdropVisible = true
+                    miniInteractionCounter++
+                }
+            }
+            LaunchedEffect(isMinimized, miniBackdropVisible, miniInteractionCounter) {
+                if (isMinimized && miniBackdropVisible) {
+                    delay(MINI_BACKDROP_TIMEOUT_MS)
+                    miniBackdropVisible = false
+                }
+            }
+            val miniBackdropAlpha by animateFloatAsState(
+                targetValue = if (miniBackdropVisible) 0.45f else 0f,
+                animationSpec = tween(durationMillis = 300),
+                label = "miniBackdropAlpha",
+            )
 
             val currentMaxMiniWidth by rememberUpdatedState(maxMiniWidth)
             val currentMiniWidth by rememberUpdatedState(miniWidth)
+            val currentMaxMiniXPx by rememberUpdatedState(maxMiniXPx)
+            val currentMaxMiniYPx by rememberUpdatedState(maxMiniYPx)
+            val currentResolvedMiniXPx by rememberUpdatedState(resolvedMiniXPx)
+            val currentResolvedMiniYPx by rememberUpdatedState(resolvedMiniYPx)
 
             Surface(
                 color = Color.Black,
@@ -382,7 +422,7 @@ fun MainScreen(
                 modifier = Modifier
                     .width(currentPlayerWidth)
                     .height(currentPlayerHeight)
-                    .offset { IntOffset(currentOffsetXPx.roundToInt(), currentOffsetPx.roundToInt()) }
+                    .offset { IntOffset(currentOffsetXPx.roundToInt(), currentOffsetYPx.roundToInt()) }
                     .anchoredDraggable(
                         state = anchoredDraggableState,
                         orientation = Orientation.Vertical,
@@ -408,12 +448,15 @@ fun MainScreen(
                                                         val updated = (currentMiniWidth * zoom)
                                                             .coerceIn(MIN_MINI_PLAYER_WIDTH, currentMaxMiniWidth)
                                                         miniPlayerWidthDp = updated.value
+                                                        miniBackdropVisible = true
+                                                        miniInteractionCounter++
                                                     }
                                                     event.changes.forEach { it.consume() }
                                                 }
                                             } while (event.changes.any { it.pressed })
                                         }
                                     }
+                                    // Single tap on the mini-player immediately expands to normal player
                                     .pointerInput(Unit) {
                                         detectTapGestures(
                                             onTap = {
@@ -425,51 +468,23 @@ fun MainScreen(
                                             }
                                         )
                                     }
+                                    // Single-finger free 2D drag anywhere within app bounds
                                     .pointerInput(Unit) {
-                                        val expandThresholdPx =
-                                            with(density) { MINI_SWIPE_UP_THRESHOLD.toPx() }
-                                        val fullscreenThresholdPx =
-                                            with(density) {
-                                                MINI_SWIPE_FULLSCREEN_THRESHOLD.toPx()
-                                            }
-                                        var totalDragY = 0f
-                                        detectVerticalDragGestures(
-                                            onDragStart = { totalDragY = 0f },
-                                            onVerticalDrag = { change, dragAmount ->
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                if (miniPosXPx.isNaN()) miniPosXPx = currentResolvedMiniXPx
+                                                if (miniPosYPx.isNaN()) miniPosYPx = currentResolvedMiniYPx
+                                                miniBackdropVisible = true
+                                                miniInteractionCounter++
+                                            },
+                                            onDrag = { change, dragAmount ->
                                                 change.consume()
-                                                totalDragY += dragAmount
-                                                anchoredDraggableState.dispatchRawDelta(
-                                                    dragAmount
-                                                )
-                                            },
-                                            onDragEnd = {
-                                                scope.launch {
-                                                    when {
-                                                        totalDragY < -fullscreenThresholdPx -> {
-                                                            anchoredDraggableState.animateTo(
-                                                                PlayerDockState.EXPANDED
-                                                            )
-                                                            isFullscreen = true
-                                                        }
-                                                        totalDragY < -expandThresholdPx -> {
-                                                            anchoredDraggableState.animateTo(
-                                                                PlayerDockState.EXPANDED
-                                                            )
-                                                        }
-                                                        else -> {
-                                                            anchoredDraggableState.animateTo(
-                                                                PlayerDockState.MINIMIZED
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                            onDragCancel = {
-                                                scope.launch {
-                                                    anchoredDraggableState.animateTo(
-                                                        PlayerDockState.MINIMIZED
-                                                    )
-                                                }
+                                                miniPosXPx = (miniPosXPx + dragAmount.x)
+                                                    .coerceIn(marginPx, currentMaxMiniXPx)
+                                                miniPosYPx = (miniPosYPx + dragAmount.y)
+                                                    .coerceIn(marginPx, currentMaxMiniYPx)
+                                                miniBackdropVisible = true
+                                                miniInteractionCounter++
                                             },
                                         )
                                     }
@@ -548,41 +563,24 @@ fun MainScreen(
                                 .fillMaxSize()
                                 .alpha(miniAlpha)
                         ) {
-                            // Top-right Close (X) button
-                            IconButton(
-                                onClick = {
-                                    playerViewModel.stop()
-                                    isPlayerVisible = false
-                                },
+                            // Top-left Play/Pause button (compact circle backdrop fades after timeout)
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(6.dp)
-                                    .size(28.dp)
+                                    .align(Alignment.TopStart)
+                                    .padding(5.dp)
+                                    .size(22.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.55f)),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Dismiss player",
-                                    tint = YouTubeOnSurface,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-
-                            // Center Play/Pause button
-                            IconButton(
-                                onClick = {
-                                    if (playerState.isPlaying) {
-                                        playerViewModel.pause()
-                                    } else {
-                                        playerViewModel.play()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.55f)),
+                                    .background(Color.Black.copy(alpha = miniBackdropAlpha))
+                                    .clickable {
+                                        if (playerState.isPlaying) {
+                                            playerViewModel.pause()
+                                        } else {
+                                            playerViewModel.play()
+                                        }
+                                        miniBackdropVisible = true
+                                        miniInteractionCounter++
+                                    },
                             ) {
                                 Icon(
                                     imageVector = if (playerState.isPlaying) {
@@ -592,7 +590,29 @@ fun MainScreen(
                                     },
                                     contentDescription = if (playerState.isPlaying) "Pause" else "Play",
                                     tint = YouTubeOnSurface,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+
+                            // Top-right Close (X) button (compact circle backdrop fades after timeout)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = miniBackdropAlpha))
+                                    .clickable {
+                                        playerViewModel.stop()
+                                        isPlayerVisible = false
+                                    },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Dismiss player",
+                                    tint = YouTubeOnSurface,
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
 
