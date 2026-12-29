@@ -35,14 +35,12 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ClosedCaptionOff
-import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay5
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,11 +82,18 @@ import java.util.Locale
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 private enum class SeekDirection { REWIND, FORWARD }
-private data class SeekFeedbackEvent(val direction: SeekDirection, val id: Int)
+private data class SeekFeedbackEvent(
+    val direction: SeekDirection,
+    val totalSeconds: Int,
+    val targetPositionMs: Long,
+    val id: Int,
+)
 
-private const val SEEK_STEP_MS        = 5_000L
-private const val AUTO_HIDE_DELAY_MS  = 3_000L
-private const val POSITION_POLL_MS    = 250L
+private const val SEEK_STEP_MS         = 5_000L
+private const val SEEK_STEP_SECONDS    = 5
+private const val SEEK_CHAIN_WINDOW_MS = 650L
+private const val AUTO_HIDE_DELAY_MS   = 3_000L
+private const val POSITION_POLL_MS     = 250L
 /** Max ms between two taps to be considered a double-tap. */
 private const val DOUBLE_TAP_WINDOW_MS = 250L
 /** Min vertical swipe distance (px ≈ dp) to trigger fullscreen toggle. */
@@ -153,7 +158,7 @@ fun YouTubePlayerControls(
     // ── Auto-clear seek animation ──────────────────────────────────────────
     LaunchedEffect(seekFeedback?.id) {
         if (seekFeedback != null) {
-            delay(650L)
+            delay(SEEK_CHAIN_WINDOW_MS)
             seekFeedback = null
         }
     }
@@ -161,6 +166,7 @@ fun YouTubePlayerControls(
     val displayedPositionMs = if (isScrubbing) scrubPositionMs else playerState.currentPosition
     val currentIsFullscreen by rememberUpdatedState(isFullscreen)
     val currentPlayerState by rememberUpdatedState(playerState)
+    val currentSeekFeedback by rememberUpdatedState(seekFeedback)
     val currentOnToggleFullscreen by rememberUpdatedState(onToggleFullscreen)
     val currentOnSeekTo by rememberUpdatedState(onSeekTo)
 
@@ -192,8 +198,9 @@ fun YouTubePlayerControls(
                     val touchSlop = viewConfig.touchSlop
                     val swipeThresholdPx = with(this) { SWIPE_THRESHOLD_DP.dp.toPx() }
 
-                    // Track last-tap to detect double-tap
+                    // Track last-tap to detect double-tap and chained cumulative seeks
                     var lastTapTimeMs = 0L
+                    var lastSeekTapTimeMs = 0L
                     var lastTapOffset = Offset.Zero
 
                     awaitEachGesture {
@@ -242,40 +249,53 @@ fun YouTubePlayerControls(
 
                         // ── It's a tap ─────────────────────────────────────
                         val nowMs = System.currentTimeMillis()
-                        val timeSinceLastTap = nowMs - lastTapTimeMs
-                        val isDoubleTap = timeSinceLastTap < DOUBLE_TAP_WINDOW_MS
+                        val width = size.width.toFloat()
+                        val tapDirection = when {
+                            width > 0f && downPosition.x < width / 3f -> SeekDirection.REWIND
+                            width > 0f && downPosition.x > width * 2f / 3f -> SeekDirection.FORWARD
+                            else -> null
+                        }
+                        val activeFeedback = currentSeekFeedback
+                        val isChainedSeek = tapDirection != null &&
+                            activeFeedback != null &&
+                            activeFeedback.direction == tapDirection &&
+                            (nowMs - lastSeekTapTimeMs) < SEEK_CHAIN_WINDOW_MS
+                        val isDoubleTap = (nowMs - lastTapTimeMs) < DOUBLE_TAP_WINDOW_MS
 
-                        if (isDoubleTap) {
-                            // Double-tap → seek ±5s in left/right third
-                            val width = size.width.toFloat()
+                        if (isChainedSeek || isDoubleTap) {
                             val latestState = currentPlayerState
-                            if (width > 0f) {
-                                when {
-                                    downPosition.x < width / 3f -> {
-                                        val target = (latestState.currentPosition - SEEK_STEP_MS)
-                                            .coerceAtLeast(0L)
-                                        currentOnSeekTo(target)
-                                        feedbackCounter++
-                                        seekFeedback = SeekFeedbackEvent(SeekDirection.REWIND, feedbackCounter)
-                                        interactionCounter++
-                                    }
-                                    downPosition.x > width * 2f / 3f -> {
-                                        val maxPos = latestState.duration.coerceAtLeast(latestState.currentPosition)
-                                        val target = (latestState.currentPosition + SEEK_STEP_MS)
-                                            .coerceAtMost(maxPos)
-                                        currentOnSeekTo(target)
-                                        feedbackCounter++
-                                        seekFeedback = SeekFeedbackEvent(SeekDirection.FORWARD, feedbackCounter)
-                                        interactionCounter++
-                                    }
-                                    // Middle third double-tap → still just toggle
-                                    else -> {
-                                        controlsVisible = !controlsVisible
-                                        interactionCounter++
-                                    }
+                            if (tapDirection != null) {
+                                val maxPos = latestState.duration.coerceAtLeast(latestState.currentPosition)
+                                val basePos = if (isChainedSeek) {
+                                    activeFeedback!!.targetPositionMs
+                                } else {
+                                    latestState.currentPosition
                                 }
+                                val target = when (tapDirection) {
+                                    SeekDirection.REWIND -> (basePos - SEEK_STEP_MS).coerceAtLeast(0L)
+                                    SeekDirection.FORWARD -> (basePos + SEEK_STEP_MS).coerceAtMost(maxPos)
+                                }
+                                val totalSeconds = if (isChainedSeek) {
+                                    activeFeedback!!.totalSeconds + SEEK_STEP_SECONDS
+                                } else {
+                                    SEEK_STEP_SECONDS
+                                }
+                                currentOnSeekTo(target)
+                                feedbackCounter++
+                                seekFeedback = SeekFeedbackEvent(
+                                    direction = tapDirection,
+                                    totalSeconds = totalSeconds,
+                                    targetPositionMs = target,
+                                    id = feedbackCounter,
+                                )
+                                interactionCounter++
+                                lastSeekTapTimeMs = nowMs
+                            } else {
+                                // Middle third double-tap → toggle controls
+                                controlsVisible = !controlsVisible
+                                interactionCounter++
                             }
-                            lastTapTimeMs = 0L   // reset so triple-tap doesn't double-seek
+                            lastTapTimeMs = 0L
                         } else {
                             // Single tap — fire IMMEDIATELY on release (no timeout wait)
                             controlsVisible = !controlsVisible
@@ -470,7 +490,7 @@ fun YouTubePlayerControls(
         // ── LAYER 4: Double-tap seek feedback ─────────────────────────────
         DoubleTapSeekOverlay(
             visible = seekFeedback?.direction == SeekDirection.REWIND,
-            feedbackId = seekFeedback?.id ?: 0,
+            totalSeconds = seekFeedback?.takeIf { it.direction == SeekDirection.REWIND }?.totalSeconds ?: SEEK_STEP_SECONDS,
             isForward = false,
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -479,7 +499,7 @@ fun YouTubePlayerControls(
         )
         DoubleTapSeekOverlay(
             visible = seekFeedback?.direction == SeekDirection.FORWARD,
-            feedbackId = seekFeedback?.id ?: 0,
+            totalSeconds = seekFeedback?.takeIf { it.direction == SeekDirection.FORWARD }?.totalSeconds ?: SEEK_STEP_SECONDS,
             isForward = true,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -806,7 +826,7 @@ private fun YouTubeScrubber(
 @Composable
 private fun DoubleTapSeekOverlay(
     visible: Boolean,
-    feedbackId: Int,
+    totalSeconds: Int,
     isForward: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -822,23 +842,12 @@ private fun DoubleTapSeekOverlay(
                 .padding(12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Icon(
-                    imageVector = if (isForward) Icons.Filled.Forward5 else Icons.Filled.Replay5,
-                    contentDescription = if (isForward) "Forward 5 seconds" else "Rewind 5 seconds",
-                    tint = Color.White,
-                    modifier = Modifier.size(32.dp),
-                )
-                Text(
-                    text = if (isForward) "+5s" else "-5s",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+            Text(
+                text = if (isForward) "+${totalSeconds}s" else "-${totalSeconds}s",
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }
