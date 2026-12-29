@@ -89,6 +89,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -169,7 +170,9 @@ fun MainScreen(
     var miniPosYPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
     val miniAnimX = remember { Animatable(0f) }
     val miniAnimY = remember { Animatable(0f) }
+    val pinchScale = remember { Animatable(1f) }
     var isMiniDragging by remember { mutableStateOf(false) }
+    var isMiniPinching by remember { mutableStateOf(false) }
     var miniBackdropVisible by remember { mutableStateOf(true) }
     var miniInteractionCounter by remember { mutableIntStateOf(0) }
 
@@ -180,9 +183,12 @@ fun MainScreen(
     val anchoredDraggableState = remember(density) {
         AnchoredDraggableState(
             initialValue = PlayerDockState.EXPANDED,
-            positionalThreshold = { totalDistance -> totalDistance * 0.4f },
-            velocityThreshold = { with(density) { 100.dp.toPx() } },
-            snapAnimationSpec = tween(durationMillis = 280),
+            positionalThreshold = { totalDistance -> totalDistance * 0.35f },
+            velocityThreshold = { with(density) { 400.dp.toPx() } },
+            snapAnimationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
             decayAnimationSpec = splineBasedDecay(density),
         )
     }
@@ -258,17 +264,26 @@ fun MainScreen(
         val containerWidth = maxWidth
         val containerHeight = maxHeight
         val expandedHeight = containerWidth * 9f / 16f
-        val maxMiniWidth = (containerWidth - MINI_PLAYER_MARGIN * 2).coerceAtLeast(MIN_MINI_PLAYER_WIDTH)
+        val maxMiniWidth = containerWidth.coerceAtLeast(MIN_MINI_PLAYER_WIDTH)
         val miniWidth = miniPlayerWidthDp.dp.coerceIn(MIN_MINI_PLAYER_WIDTH, maxMiniWidth)
         val miniHeight = miniWidth * 9f / 16f
         val marginPx = with(density) { MINI_PLAYER_MARGIN.toPx() }
-        val maxMiniXPx = (with(density) { containerWidth.toPx() } - with(density) { miniWidth.toPx() } - marginPx)
-            .coerceAtLeast(marginPx)
-        val maxMiniYPx = (with(density) { containerHeight.toPx() } - with(density) { miniHeight.toPx() } - marginPx)
-            .coerceAtLeast(marginPx)
-        val minimizedTopOffsetPx = maxMiniYPx
-        val resolvedMiniXPx = (if (miniPosXPx.isNaN()) maxMiniXPx else miniPosXPx).coerceIn(marginPx, maxMiniXPx)
+        val containerWidthPx = with(density) { containerWidth.toPx() }
+        val containerHeightPx = with(density) { containerHeight.toPx() }
+        val miniWidthPx = with(density) { miniWidth.toPx() }
+        val miniHeightPx = with(density) { miniHeight.toPx() }
+        val effectiveMarginX = if (miniWidthPx >= containerWidthPx - marginPx * 2f) {
+            ((containerWidthPx - miniWidthPx) / 2f).coerceAtLeast(0f)
+        } else {
+            marginPx
+        }
+        val maxMiniXPx = (containerWidthPx - miniWidthPx - effectiveMarginX).coerceAtLeast(effectiveMarginX)
+        val maxMiniYPx = (containerHeightPx - miniHeightPx - marginPx).coerceAtLeast(marginPx)
+        val resolvedMiniXPx = (if (miniPosXPx.isNaN()) maxMiniXPx else miniPosXPx).coerceIn(effectiveMarginX, maxMiniXPx)
         val resolvedMiniYPx = (if (miniPosYPx.isNaN()) maxMiniYPx else miniPosYPx).coerceIn(marginPx, maxMiniYPx)
+        // Use the user's remembered Y position as the MINIMIZED anchor so subsequent
+        // swipe-downs smoothly glide directly back to where they left the mini-player.
+        val minimizedTopOffsetPx = resolvedMiniYPx
 
         SideEffect {
             anchoredDraggableState.updateAnchors(
@@ -376,10 +391,10 @@ fun MainScreen(
                 lerp(0.dp, MINI_PLAYER_CORNER_RADIUS, dragProgress)
             }
 
-            // Initialize Animatables when entering minimized mode and keep clamped after resize
-            LaunchedEffect(isMinimized, maxMiniXPx, maxMiniYPx) {
-                if (isMinimized && !isMiniDragging) {
-                    val targetX = resolvedMiniXPx.coerceIn(marginPx, maxMiniXPx)
+            // Initialize Animatables when entering minimized mode and smoothly clamp after resize
+            LaunchedEffect(isMinimized, effectiveMarginX, maxMiniXPx, maxMiniYPx) {
+                if (isMinimized && !isMiniDragging && !isMiniPinching) {
+                    val targetX = resolvedMiniXPx.coerceIn(effectiveMarginX, maxMiniXPx)
                     val targetY = resolvedMiniYPx.coerceIn(marginPx, maxMiniYPx)
                     miniAnimX.snapTo(targetX)
                     miniAnimY.snapTo(targetY)
@@ -388,15 +403,15 @@ fun MainScreen(
                 }
             }
 
-            // Keep corner icon translucent backdrop visible while dragging, then fade after timeout
+            // Keep corner icon translucent backdrop visible while dragging/pinching, then fade after timeout
             LaunchedEffect(isMinimized) {
                 if (isMinimized) {
                     miniBackdropVisible = true
                     miniInteractionCounter++
                 }
             }
-            LaunchedEffect(isMinimized, isMiniDragging, miniBackdropVisible, miniInteractionCounter) {
-                if (isMinimized && miniBackdropVisible && !isMiniDragging) {
+            LaunchedEffect(isMinimized, isMiniDragging, isMiniPinching, miniBackdropVisible, miniInteractionCounter) {
+                if (isMinimized && miniBackdropVisible && !isMiniDragging && !isMiniPinching) {
                     delay(MINI_BACKDROP_TIMEOUT_MS)
                     miniBackdropVisible = false
                 }
@@ -409,6 +424,7 @@ fun MainScreen(
 
             val currentMaxMiniWidth by rememberUpdatedState(maxMiniWidth)
             val currentMiniWidth by rememberUpdatedState(miniWidth)
+            val currentEffectiveMarginX by rememberUpdatedState(effectiveMarginX)
             val currentMaxMiniXPx by rememberUpdatedState(maxMiniXPx)
             val currentMaxMiniYPx by rememberUpdatedState(maxMiniYPx)
             val currentIsImmersive by rememberUpdatedState(isImmersive)
@@ -429,7 +445,7 @@ fun MainScreen(
                 modifier = Modifier
                     .width(currentPlayerWidth)
                     .height(currentPlayerHeight)
-                    // Read Animatable values strictly inside placement lambda -> zero recomposition while dragging
+                    // Read Animatable values strictly inside placement/layer lambdas -> zero recomposition
                     .offset {
                         val x = when {
                             currentIsImmersive -> 0f
@@ -442,6 +458,11 @@ fun MainScreen(
                             else -> currentAnchoredOffsetPx
                         }
                         IntOffset(x.roundToInt(), y.roundToInt())
+                    }
+                    .graphicsLayer {
+                        val s = if (currentIsMinimized) pinchScale.value else 1f
+                        scaleX = s
+                        scaleY = s
                     }
                     .anchoredDraggable(
                         state = anchoredDraggableState,
@@ -456,24 +477,71 @@ fun MainScreen(
                         .then(
                             if (isMinimized) {
                                 Modifier
-                                    // Two-finger pinch-to-resize without interfering with single-finger tap/drag
+                                    // Smooth GPU-scaled two-finger pinch with temporary overscroll
+                                    // and spring-back capped at full screen width.
                                     .pointerInput(Unit) {
+                                        val settleSpec = spring<Float>(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        )
                                         awaitEachGesture {
+                                            var didPinch = false
+                                            var liveScale = 1f
                                             do {
                                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                                 val pressedCount = event.changes.count { it.pressed }
                                                 if (pressedCount >= 2) {
+                                                    if (!didPinch) {
+                                                        didPinch = true
+                                                        isMiniPinching = true
+                                                        miniBackdropVisible = true
+                                                        liveScale = pinchScale.value
+                                                    }
                                                     val zoom = event.calculateZoom()
                                                     if (zoom != 1f) {
-                                                        val updated = (currentMiniWidth * zoom)
-                                                            .coerceIn(MIN_MINI_PLAYER_WIDTH, currentMaxMiniWidth)
-                                                        miniPlayerWidthDp = updated.value
-                                                        miniBackdropVisible = true
-                                                        miniInteractionCounter++
+                                                        val minScale = MIN_MINI_PLAYER_WIDTH.value / currentMiniWidth.value
+                                                        val maxOverscrollScale =
+                                                            (currentMaxMiniWidth.value / currentMiniWidth.value) * 1.35f
+                                                        liveScale = (liveScale * zoom)
+                                                            .coerceIn(minScale * 0.85f, maxOverscrollScale.coerceAtLeast(1.35f))
+                                                        scope.launch { pinchScale.snapTo(liveScale) }
                                                     }
                                                     event.changes.forEach { it.consume() }
                                                 }
                                             } while (event.changes.any { it.pressed })
+
+                                            if (didPinch) {
+                                                val oldWidthPx = with(density) { currentMiniWidth.toPx() }
+                                                val oldHeightPx = oldWidthPx * 9f / 16f
+                                                val centerX = miniAnimX.value + oldWidthPx / 2f
+                                                val centerY = miniAnimY.value + oldHeightPx / 2f
+
+                                                val newWidthDp = (currentMiniWidth.value * liveScale)
+                                                    .coerceIn(MIN_MINI_PLAYER_WIDTH.value, currentMaxMiniWidth.value)
+                                                val newWidthPx = with(density) { newWidthDp.dp.toPx() }
+                                                val newHeightPx = newWidthPx * 9f / 16f
+                                                val newMarginX = if (newWidthPx >= containerWidthPx - marginPx * 2f) {
+                                                    ((containerWidthPx - newWidthPx) / 2f).coerceAtLeast(0f)
+                                                } else {
+                                                    marginPx
+                                                }
+                                                val newMaxX = (containerWidthPx - newWidthPx - newMarginX).coerceAtLeast(newMarginX)
+                                                val newMaxY = (containerHeightPx - newHeightPx - marginPx).coerceAtLeast(marginPx)
+                                                val targetX = (centerX - newWidthPx / 2f).coerceIn(newMarginX, newMaxX)
+                                                val targetY = (centerY - newHeightPx / 2f).coerceIn(marginPx, newMaxY)
+
+                                                // Commit final size and smoothly spring back inside screen bounds
+                                                miniPlayerWidthDp = newWidthDp
+                                                miniPosXPx = targetX
+                                                miniPosYPx = targetY
+                                                scope.launch {
+                                                    launch { pinchScale.animateTo(1f, settleSpec) }
+                                                    launch { miniAnimX.animateTo(targetX, settleSpec) }
+                                                    launch { miniAnimY.animateTo(targetY, settleSpec) }
+                                                }
+                                                isMiniPinching = false
+                                                miniInteractionCounter++
+                                            }
                                         }
                                     }
                                     // Single tap on the mini-player immediately expands to normal player
@@ -510,7 +578,7 @@ fun MainScreen(
                                                     androidx.compose.ui.geometry.Offset(parentX, parentY),
                                                 )
                                                 val targetX = (parentX - grabOffsetX)
-                                                    .coerceIn(marginPx, currentMaxMiniXPx)
+                                                    .coerceIn(currentEffectiveMarginX, currentMaxMiniXPx)
                                                 val targetY = (parentY - grabOffsetY)
                                                     .coerceIn(marginPx, currentMaxMiniYPx)
                                                 scope.launch {
@@ -521,7 +589,7 @@ fun MainScreen(
                                             onDragEnd = {
                                                 val velocity = velocityTracker.calculateVelocity()
                                                 val projectedX = (miniAnimX.value + velocity.x * 0.14f)
-                                                    .coerceIn(marginPx, currentMaxMiniXPx)
+                                                    .coerceIn(currentEffectiveMarginX, currentMaxMiniXPx)
                                                 val projectedY = (miniAnimY.value + velocity.y * 0.14f)
                                                     .coerceIn(marginPx, currentMaxMiniYPx)
                                                 val glideSpec = spring<Float>(
