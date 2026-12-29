@@ -488,9 +488,18 @@ fun YouTubePlayerControls(
         }
 
         // ── LAYER 4: Double-tap seek feedback ─────────────────────────────
+        var lastRewindSeconds by remember { mutableIntStateOf(SEEK_STEP_SECONDS) }
+        var lastForwardSeconds by remember { mutableIntStateOf(SEEK_STEP_SECONDS) }
+        seekFeedback?.let { fb ->
+            if (fb.direction == SeekDirection.REWIND) {
+                lastRewindSeconds = fb.totalSeconds
+            } else {
+                lastForwardSeconds = fb.totalSeconds
+            }
+        }
         DoubleTapSeekOverlay(
             visible = seekFeedback?.direction == SeekDirection.REWIND,
-            totalSeconds = seekFeedback?.takeIf { it.direction == SeekDirection.REWIND }?.totalSeconds ?: SEEK_STEP_SECONDS,
+            totalSeconds = lastRewindSeconds,
             isForward = false,
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -499,7 +508,7 @@ fun YouTubePlayerControls(
         )
         DoubleTapSeekOverlay(
             visible = seekFeedback?.direction == SeekDirection.FORWARD,
-            totalSeconds = seekFeedback?.takeIf { it.direction == SeekDirection.FORWARD }?.totalSeconds ?: SEEK_STEP_SECONDS,
+            totalSeconds = lastForwardSeconds,
             isForward = true,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
