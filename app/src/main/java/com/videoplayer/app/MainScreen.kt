@@ -9,7 +9,10 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.BorderStroke
@@ -88,6 +91,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
@@ -163,6 +167,9 @@ fun MainScreen(
     var miniPlayerWidthDp by rememberSaveable { mutableFloatStateOf(DEFAULT_MINI_PLAYER_WIDTH.value) }
     var miniPosXPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
     var miniPosYPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
+    val miniAnimX = remember { Animatable(0f) }
+    val miniAnimY = remember { Animatable(0f) }
+    var isMiniDragging by remember { mutableStateOf(false) }
     var miniBackdropVisible by remember { mutableStateOf(true) }
     var miniInteractionCounter by remember { mutableIntStateOf(0) }
 
@@ -363,36 +370,33 @@ fun MainScreen(
             val isMinimized = !isImmersive &&
                 anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED
 
-            val currentOffsetXPx = if (isImmersive) {
-                0f
-            } else if (isMinimized) {
-                resolvedMiniXPx
-            } else {
-                resolvedMiniXPx * dragProgress
-            }
-            val currentOffsetYPx = if (isImmersive) {
-                0f
-            } else if (isMinimized) {
-                resolvedMiniYPx
-            } else {
-                currentOffsetPx
-            }
             val currentCornerRadius = if (isImmersive) {
                 0.dp
             } else {
                 lerp(0.dp, MINI_PLAYER_CORNER_RADIUS, dragProgress)
             }
 
-            // Show the small translucent circle behind corner icons briefly on minimize/drag/pinch,
-            // then fade only the background away while keeping the icons visible and clickable.
+            // Initialize Animatables when entering minimized mode and keep clamped after resize
+            LaunchedEffect(isMinimized, maxMiniXPx, maxMiniYPx) {
+                if (isMinimized && !isMiniDragging) {
+                    val targetX = resolvedMiniXPx.coerceIn(marginPx, maxMiniXPx)
+                    val targetY = resolvedMiniYPx.coerceIn(marginPx, maxMiniYPx)
+                    miniAnimX.snapTo(targetX)
+                    miniAnimY.snapTo(targetY)
+                    miniPosXPx = targetX
+                    miniPosYPx = targetY
+                }
+            }
+
+            // Keep corner icon translucent backdrop visible while dragging, then fade after timeout
             LaunchedEffect(isMinimized) {
                 if (isMinimized) {
                     miniBackdropVisible = true
                     miniInteractionCounter++
                 }
             }
-            LaunchedEffect(isMinimized, miniBackdropVisible, miniInteractionCounter) {
-                if (isMinimized && miniBackdropVisible) {
+            LaunchedEffect(isMinimized, isMiniDragging, miniBackdropVisible, miniInteractionCounter) {
+                if (isMinimized && miniBackdropVisible && !isMiniDragging) {
                     delay(MINI_BACKDROP_TIMEOUT_MS)
                     miniBackdropVisible = false
                 }
@@ -407,8 +411,11 @@ fun MainScreen(
             val currentMiniWidth by rememberUpdatedState(miniWidth)
             val currentMaxMiniXPx by rememberUpdatedState(maxMiniXPx)
             val currentMaxMiniYPx by rememberUpdatedState(maxMiniYPx)
+            val currentIsImmersive by rememberUpdatedState(isImmersive)
+            val currentIsMinimized by rememberUpdatedState(isMinimized)
             val currentResolvedMiniXPx by rememberUpdatedState(resolvedMiniXPx)
-            val currentResolvedMiniYPx by rememberUpdatedState(resolvedMiniYPx)
+            val currentDragProgress by rememberUpdatedState(dragProgress)
+            val currentAnchoredOffsetPx by rememberUpdatedState(currentOffsetPx)
 
             Surface(
                 color = Color.Black,
@@ -422,7 +429,20 @@ fun MainScreen(
                 modifier = Modifier
                     .width(currentPlayerWidth)
                     .height(currentPlayerHeight)
-                    .offset { IntOffset(currentOffsetXPx.roundToInt(), currentOffsetYPx.roundToInt()) }
+                    // Read Animatable values strictly inside placement lambda -> zero recomposition while dragging
+                    .offset {
+                        val x = when {
+                            currentIsImmersive -> 0f
+                            currentIsMinimized -> miniAnimX.value
+                            else -> currentResolvedMiniXPx * currentDragProgress
+                        }
+                        val y = when {
+                            currentIsImmersive -> 0f
+                            currentIsMinimized -> miniAnimY.value
+                            else -> currentAnchoredOffsetPx
+                        }
+                        IntOffset(x.roundToInt(), y.roundToInt())
+                    }
                     .anchoredDraggable(
                         state = anchoredDraggableState,
                         orientation = Orientation.Vertical,
@@ -468,23 +488,64 @@ fun MainScreen(
                                             }
                                         )
                                     }
-                                    // Single-finger free 2D drag anywhere within app bounds
+                                    // Smooth zero-recomposition 2D drag with momentum glide on release
                                     .pointerInput(Unit) {
+                                        val velocityTracker = VelocityTracker()
+                                        var grabOffsetX = 0f
+                                        var grabOffsetY = 0f
                                         detectDragGestures(
-                                            onDragStart = {
-                                                if (miniPosXPx.isNaN()) miniPosXPx = currentResolvedMiniXPx
-                                                if (miniPosYPx.isNaN()) miniPosYPx = currentResolvedMiniYPx
+                                            onDragStart = { startOffset ->
+                                                velocityTracker.resetTracking()
+                                                grabOffsetX = startOffset.x
+                                                grabOffsetY = startOffset.y
+                                                isMiniDragging = true
                                                 miniBackdropVisible = true
-                                                miniInteractionCounter++
                                             },
-                                            onDrag = { change, dragAmount ->
+                                            onDrag = { change, _ ->
                                                 change.consume()
-                                                miniPosXPx = (miniPosXPx + dragAmount.x)
+                                                val parentX = miniAnimX.value + change.position.x
+                                                val parentY = miniAnimY.value + change.position.y
+                                                velocityTracker.addPosition(
+                                                    change.uptimeMillis,
+                                                    androidx.compose.ui.geometry.Offset(parentX, parentY),
+                                                )
+                                                val targetX = (parentX - grabOffsetX)
                                                     .coerceIn(marginPx, currentMaxMiniXPx)
-                                                miniPosYPx = (miniPosYPx + dragAmount.y)
+                                                val targetY = (parentY - grabOffsetY)
                                                     .coerceIn(marginPx, currentMaxMiniYPx)
-                                                miniBackdropVisible = true
+                                                scope.launch {
+                                                    miniAnimX.snapTo(targetX)
+                                                    miniAnimY.snapTo(targetY)
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                val velocity = velocityTracker.calculateVelocity()
+                                                val projectedX = (miniAnimX.value + velocity.x * 0.14f)
+                                                    .coerceIn(marginPx, currentMaxMiniXPx)
+                                                val projectedY = (miniAnimY.value + velocity.y * 0.14f)
+                                                    .coerceIn(marginPx, currentMaxMiniYPx)
+                                                val glideSpec = spring<Float>(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMediumLow,
+                                                )
+                                                isMiniDragging = false
                                                 miniInteractionCounter++
+                                                scope.launch {
+                                                    launch {
+                                                        miniAnimX.animateTo(projectedX, glideSpec)
+                                                        miniPosXPx = projectedX
+                                                    }
+                                                    launch {
+                                                        miniAnimY.animateTo(projectedY, glideSpec)
+                                                        miniPosYPx = projectedY
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                isMiniDragging = false
+                                                miniInteractionCounter++
+                                                miniPosXPx = miniAnimX.value
+                                                miniPosYPx = miniAnimY.value
                                             },
                                         )
                                     }
