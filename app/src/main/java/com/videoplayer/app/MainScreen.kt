@@ -123,6 +123,7 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -172,9 +173,12 @@ fun MainScreen(
     var miniPlayerWidthDp by rememberSaveable { mutableFloatStateOf(DEFAULT_MINI_PLAYER_WIDTH.value) }
     var miniPosXPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
     var miniPosYPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
-    val miniAnimX = remember { Animatable(0f) }
-    val miniAnimY = remember { Animatable(0f) }
-    val pinchScale = remember { Animatable(1f) }
+    // Live transform state read strictly inside placement/graphicsLayer lambdas (zero recomposition).
+    // Using MutableFloatState allows atomic single-frame commits via Snapshot.withMutableSnapshot.
+    var miniXLive by remember { mutableFloatStateOf(0f) }
+    var miniYLive by remember { mutableFloatStateOf(0f) }
+    var miniScaleLive by remember { mutableFloatStateOf(1f) }
+    var miniSettleJob by remember { mutableStateOf<Job?>(null) }
     var isMiniDragging by remember { mutableStateOf(false) }
     var isMiniPinching by remember { mutableStateOf(false) }
     var miniBackdropVisible by remember { mutableStateOf(true) }
@@ -408,15 +412,19 @@ fun MainScreen(
                 lerp(0.dp, MINI_PLAYER_CORNER_RADIUS, dragProgress)
             }
 
-            // Initialize Animatables when entering minimized mode and keep clamped after resize
+            // Initialize live coordinates when entering minimized mode and keep clamped after resize
             LaunchedEffect(isMinimized, effectiveMarginX, maxMiniXPx, maxMiniYPx) {
                 if (isMinimized && !isMiniDragging && !isMiniPinching) {
                     val targetX = resolvedMiniXPx.coerceIn(effectiveMarginX, maxMiniXPx)
                     val targetY = resolvedMiniYPx.coerceIn(marginPx, maxMiniYPx)
-                    miniAnimX.snapTo(targetX)
-                    miniAnimY.snapTo(targetY)
-                    miniPosXPx = targetX
-                    miniPosYPx = targetY
+                    if (miniXLive != targetX || miniYLive != targetY || miniPosXPx != targetX || miniPosYPx != targetY) {
+                        Snapshot.withMutableSnapshot {
+                            miniXLive = targetX
+                            miniYLive = targetY
+                            miniPosXPx = targetX
+                            miniPosYPx = targetY
+                        }
+                    }
                 }
             }
 
@@ -464,22 +472,22 @@ fun MainScreen(
                 modifier = Modifier
                     .width(currentPlayerWidth)
                     .height(currentPlayerHeight)
-                    // Read Animatable values strictly inside placement/layer lambdas -> zero recomposition
+                    // Read live transform state strictly inside placement/layer lambdas -> zero recomposition
                     .offset {
                         val x = when {
                             currentIsImmersive -> 0f
-                            currentUseMiniAnimOffset -> miniAnimX.value
+                            currentUseMiniAnimOffset -> miniXLive
                             else -> currentResolvedMiniXPx * currentDragProgress
                         }
                         val y = when {
                             currentIsImmersive -> 0f
-                            currentUseMiniAnimOffset -> miniAnimY.value
+                            currentUseMiniAnimOffset -> miniYLive
                             else -> currentAnchoredOffsetPx
                         }
                         IntOffset(x.roundToInt(), y.roundToInt())
                     }
                     .graphicsLayer {
-                        val s = if (currentIsMinimized) pinchScale.value else 1f
+                        val s = if (currentIsMinimized) miniScaleLive else 1f
                         scaleX = s
                         scaleY = s
                     }
@@ -511,10 +519,11 @@ fun MainScreen(
                                                 val pressedCount = event.changes.count { it.pressed }
                                                 if (pressedCount >= 2) {
                                                     if (!didPinch) {
+                                                        miniSettleJob?.cancel()
                                                         didPinch = true
                                                         isMiniPinching = true
                                                         miniBackdropVisible = true
-                                                        accumulatedScale = pinchScale.value
+                                                        accumulatedScale = miniScaleLive
                                                     }
                                                     val zoom = event.calculateZoom()
                                                     if (zoom != 1f) {
@@ -523,7 +532,7 @@ fun MainScreen(
                                                             (currentMaxMiniWidth.value / currentMiniWidth.value) * 1.35f
                                                         accumulatedScale = (accumulatedScale * zoom)
                                                             .coerceIn(minScale * 0.85f, maxOverscrollScale.coerceAtLeast(1.35f))
-                                                        scope.launch { pinchScale.snapTo(accumulatedScale) }
+                                                        miniScaleLive = accumulatedScale
                                                     }
                                                     event.changes.forEach { it.consume() }
                                                 }
@@ -533,8 +542,8 @@ fun MainScreen(
                                                 val oldWidthDp = currentMiniWidth.value
                                                 val oldWidthPx = with(density) { currentMiniWidth.toPx() }
                                                 val oldHeightPx = oldWidthPx * 9f / 16f
-                                                val centerX = miniAnimX.value + oldWidthPx / 2f
-                                                val centerY = miniAnimY.value + oldHeightPx / 2f
+                                                val centerX = miniXLive + oldWidthPx / 2f
+                                                val centerY = miniYLive + oldHeightPx / 2f
 
                                                 val newWidthDp = (oldWidthDp * accumulatedScale)
                                                     .coerceIn(MIN_MINI_PLAYER_WIDTH.value, currentMaxMiniWidth.value)
@@ -554,20 +563,37 @@ fun MainScreen(
                                                 val scaledAnimX = targetX + (newWidthPx - oldWidthPx) / 2f
                                                 val scaledAnimY = targetY + (newHeightPx - oldHeightPx) / 2f
 
-                                                scope.launch {
+                                                miniSettleJob?.cancel()
+                                                miniSettleJob = scope.launch {
                                                     // 1) Spring scale to clampedScale & glide center inside bounds
                                                     //    with zero layout changes during the animation.
-                                                    val j1 = launch { pinchScale.animateTo(clampedScale, settleSpec) }
-                                                    val j2 = launch { miniAnimX.animateTo(scaledAnimX, settleSpec) }
-                                                    val j3 = launch { miniAnimY.animateTo(scaledAnimY, settleSpec) }
+                                                    val scaleAnim = Animatable(miniScaleLive)
+                                                    val xAnim = Animatable(miniXLive)
+                                                    val yAnim = Animatable(miniYLive)
+                                                    val j1 = launch {
+                                                        scaleAnim.animateTo(clampedScale, settleSpec) {
+                                                            miniScaleLive = value
+                                                        }
+                                                    }
+                                                    val j2 = launch {
+                                                        xAnim.animateTo(scaledAnimX, settleSpec) {
+                                                            miniXLive = value
+                                                        }
+                                                    }
+                                                    val j3 = launch {
+                                                        yAnim.animateTo(scaledAnimY, settleSpec) {
+                                                            miniYLive = value
+                                                        }
+                                                    }
                                                     joinAll(j1, j2, j3)
 
-                                                    // 2) Commit final width/position and reset scale atomically
-                                                    //    so visual size is pixel-identical before and after commit.
-                                                    pinchScale.snapTo(1f)
-                                                    miniAnimX.snapTo(targetX)
-                                                    miniAnimY.snapTo(targetY)
+                                                    // 2) Truly atomic single-frame Compose snapshot:
+                                                    //    scale, offset, and final width update together so there
+                                                    //    is zero intermediate frame or post-resize flicker.
                                                     Snapshot.withMutableSnapshot {
+                                                        miniScaleLive = 1f
+                                                        miniXLive = targetX
+                                                        miniYLive = targetY
                                                         miniPlayerWidthDp = newWidthDp
                                                         miniPosXPx = targetX
                                                         miniPosYPx = targetY
@@ -597,6 +623,7 @@ fun MainScreen(
                                         var grabOffsetY = 0f
                                         detectDragGestures(
                                             onDragStart = { startOffset ->
+                                                miniSettleJob?.cancel()
                                                 velocityTracker.resetTracking()
                                                 grabOffsetX = startOffset.x
                                                 grabOffsetY = startOffset.y
@@ -605,26 +632,22 @@ fun MainScreen(
                                             },
                                             onDrag = { change, _ ->
                                                 change.consume()
-                                                val parentX = miniAnimX.value + change.position.x
-                                                val parentY = miniAnimY.value + change.position.y
+                                                val parentX = miniXLive + change.position.x
+                                                val parentY = miniYLive + change.position.y
                                                 velocityTracker.addPosition(
                                                     change.uptimeMillis,
                                                     androidx.compose.ui.geometry.Offset(parentX, parentY),
                                                 )
-                                                val targetX = (parentX - grabOffsetX)
+                                                miniXLive = (parentX - grabOffsetX)
                                                     .coerceIn(currentEffectiveMarginX, currentMaxMiniXPx)
-                                                val targetY = (parentY - grabOffsetY)
+                                                miniYLive = (parentY - grabOffsetY)
                                                     .coerceIn(marginPx, currentMaxMiniYPx)
-                                                scope.launch {
-                                                    miniAnimX.snapTo(targetX)
-                                                    miniAnimY.snapTo(targetY)
-                                                }
                                             },
                                             onDragEnd = {
                                                 val velocity = velocityTracker.calculateVelocity()
-                                                val projectedX = (miniAnimX.value + velocity.x * 0.14f)
+                                                val projectedX = (miniXLive + velocity.x * 0.14f)
                                                     .coerceIn(currentEffectiveMarginX, currentMaxMiniXPx)
-                                                val projectedY = (miniAnimY.value + velocity.y * 0.14f)
+                                                val projectedY = (miniYLive + velocity.y * 0.14f)
                                                     .coerceIn(marginPx, currentMaxMiniYPx)
                                                 val glideSpec = spring<Float>(
                                                     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -632,13 +655,23 @@ fun MainScreen(
                                                 )
                                                 isMiniDragging = false
                                                 miniInteractionCounter++
-                                                scope.launch {
-                                                    launch {
-                                                        miniAnimX.animateTo(projectedX, glideSpec)
-                                                        miniPosXPx = projectedX
+                                                miniSettleJob?.cancel()
+                                                miniSettleJob = scope.launch {
+                                                    val xAnim = Animatable(miniXLive)
+                                                    val yAnim = Animatable(miniYLive)
+                                                    val j1 = launch {
+                                                        xAnim.animateTo(projectedX, glideSpec) {
+                                                            miniXLive = value
+                                                        }
                                                     }
-                                                    launch {
-                                                        miniAnimY.animateTo(projectedY, glideSpec)
+                                                    val j2 = launch {
+                                                        yAnim.animateTo(projectedY, glideSpec) {
+                                                            miniYLive = value
+                                                        }
+                                                    }
+                                                    joinAll(j1, j2)
+                                                    Snapshot.withMutableSnapshot {
+                                                        miniPosXPx = projectedX
                                                         miniPosYPx = projectedY
                                                     }
                                                 }
@@ -646,8 +679,8 @@ fun MainScreen(
                                             onDragCancel = {
                                                 isMiniDragging = false
                                                 miniInteractionCounter++
-                                                miniPosXPx = miniAnimX.value
-                                                miniPosYPx = miniAnimY.value
+                                                miniPosXPx = miniXLive
+                                                miniPosYPx = miniYLive
                                             },
                                         )
                                     }
@@ -732,7 +765,7 @@ fun MainScreen(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .padding(5.dp)
-                                    .size(22.dp)
+                                    .size(26.dp)
                                     .clip(CircleShape)
                                     .background(Color.Black.copy(alpha = miniBackdropAlpha))
                                     .clickable {
@@ -753,7 +786,7 @@ fun MainScreen(
                                     },
                                     contentDescription = if (playerState.isPlaying) "Pause" else "Play",
                                     tint = YouTubeOnSurface,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
 
@@ -763,7 +796,7 @@ fun MainScreen(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(5.dp)
-                                    .size(22.dp)
+                                    .size(26.dp)
                                     .clip(CircleShape)
                                     .background(Color.Black.copy(alpha = miniBackdropAlpha))
                                     .clickable {
@@ -775,7 +808,7 @@ fun MainScreen(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = "Dismiss player",
                                     tint = YouTubeOnSurface,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
 
