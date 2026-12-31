@@ -294,7 +294,8 @@ fun MainScreen(
                 DraggableAnchors {
                     PlayerDockState.EXPANDED at 0f
                     PlayerDockState.MINIMIZED at minimizedTopOffsetPx
-                }
+                },
+                newTarget = anchoredDraggableState.targetValue,
             )
         }
 
@@ -304,14 +305,21 @@ fun MainScreen(
             anchoredDraggableState.offset.takeIf { !it.isNaN() } ?: 0f
         }
 
-        val dragProgress = if (isImmersive || !isPlayerVisible) {
-            1f
-        } else {
-            (currentOffsetPx / minimizedTopOffsetPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val isMinimizedSettled = !isImmersive &&
+            anchoredDraggableState.settledValue == PlayerDockState.MINIMIZED &&
+            !anchoredDraggableState.isAnimationRunning
+
+        // Pin dragProgress to 1f while minimized, dragging, or pinching so anchor updates
+        // during resize never dip dragProgress below 1f and jump/flicker the feed behind it.
+        val dragProgress = when {
+            isImmersive || !isPlayerVisible -> 1f
+            isMinimizedSettled || isMiniPinching || isMiniDragging -> 1f
+            else -> (currentOffsetPx / minimizedTopOffsetPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         }
 
         val expandedHeightPx = with(density) { expandedHeight.toPx() }
-        val feedBottomPadding = if (isPlayerVisible && dragProgress > 0.5f) {
+        val currentFeedDragProgress by rememberUpdatedState(dragProgress)
+        val feedBottomPadding = if (isPlayerVisible && (isMinimizedSettled || dragProgress > 0.5f)) {
             miniHeight + MINI_PLAYER_MARGIN + 12.dp
         } else {
             16.dp
@@ -328,7 +336,7 @@ fun MainScreen(
                         translationY = if (!isPlayerVisible) {
                             0f
                         } else {
-                            expandedHeightPx * (1f - dragProgress)
+                            expandedHeightPx * (1f - currentFeedDragProgress)
                         }
                     },
                 contentPadding = PaddingValues(
@@ -392,9 +400,7 @@ fun MainScreen(
             }
             val isMinimized = !isImmersive &&
                 anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED
-            val useMiniAnimOffset = !isImmersive &&
-                anchoredDraggableState.settledValue == PlayerDockState.MINIMIZED &&
-                !anchoredDraggableState.isAnimationRunning
+            val useMiniAnimOffset = isMinimizedSettled
 
             val currentCornerRadius = if (isImmersive) {
                 0.dp
@@ -445,15 +451,16 @@ fun MainScreen(
             val currentDragProgress by rememberUpdatedState(dragProgress)
             val currentAnchoredOffsetPx by rememberUpdatedState(currentOffsetPx)
 
+            val showMiniChrome = !isImmersive && (isMinimized || dragProgress > 0.35f)
             Surface(
                 color = Color.Black,
                 shape = RoundedCornerShape(currentCornerRadius),
-                border = if (!isImmersive && dragProgress > 0.35f) {
+                border = if (showMiniChrome) {
                     BorderStroke(1.dp, Color.White.copy(alpha = 0.16f * dragProgress))
                 } else {
                     null
                 },
-                shadowElevation = if (!isImmersive && dragProgress > 0.35f) 12.dp else 0.dp,
+                shadowElevation = if (showMiniChrome) 12.dp else 0.dp,
                 modifier = Modifier
                     .width(currentPlayerWidth)
                     .height(currentPlayerHeight)
