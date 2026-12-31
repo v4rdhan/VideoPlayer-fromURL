@@ -17,9 +17,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.AnchoredDraggableState
 import androidx.compose.foundation.gestures.DraggableAnchors
@@ -92,10 +92,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
@@ -103,6 +105,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -173,11 +176,12 @@ fun MainScreen(
     var miniPlayerWidthDp by rememberSaveable { mutableFloatStateOf(DEFAULT_MINI_PLAYER_WIDTH.value) }
     var miniPosXPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
     var miniPosYPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
-    // Live transform state read strictly inside placement/graphicsLayer lambdas (zero recomposition).
-    // Using MutableFloatState allows atomic single-frame commits via Snapshot.withMutableSnapshot.
+    // Live transform state read strictly inside placement/layout/graphicsLayer lambdas.
+    // The video AndroidView stays at a constant 16:9 size (containerWidth x expandedHeight)
+    // and is purely GPU-scaled, so WebView/TextureView NEVER reallocate or flicker on resize.
     var miniXLive by remember { mutableFloatStateOf(0f) }
     var miniYLive by remember { mutableFloatStateOf(0f) }
-    var miniScaleLive by remember { mutableFloatStateOf(1f) }
+    var miniWidthPxLive by remember { mutableFloatStateOf(0f) }
     var miniSettleJob by remember { mutableStateOf<Job?>(null) }
     var isMiniDragging by remember { mutableStateOf(false) }
     var isMiniPinching by remember { mutableStateOf(false) }
@@ -390,40 +394,27 @@ fun MainScreen(
             }
         }
 
-        // ── Draggable Video Player (Expanded 16:9 <-> Floating PiP Mini-player) ──
+        // ── Video Player (Fixed 16:9 Surface + GPU Scale/Translate) ──────
+        // Keeping the AndroidView at a fixed size (containerWidth x expandedHeight)
+        // in both Expanded and Minimized modes guarantees zero WebView tile drops,
+        // zero SurfaceTexture reallocations, and zero post-resize flicker.
         if (isPlayerVisible) {
-            val currentPlayerWidth = if (isImmersive) {
-                containerWidth
-            } else {
-                lerp(containerWidth, miniWidth, dragProgress)
-            }
-            val currentPlayerHeight = if (isImmersive) {
-                containerHeight
-            } else {
-                lerp(expandedHeight, miniHeight, dragProgress)
-            }
             val isMinimized = !isImmersive &&
                 anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED
-            val useMiniAnimOffset = isMinimizedSettled
+            val minMiniWidthPx = with(density) { MIN_MINI_PLAYER_WIDTH.toPx() }
+            val maxMiniWidthPx = with(density) { maxMiniWidth.toPx() }
+            val miniCornerRadiusPx = with(density) { MINI_PLAYER_CORNER_RADIUS.toPx() }
+            val miniShadowPx = with(density) { 12.dp.toPx() }
 
-            val currentCornerRadius = if (isImmersive) {
-                0.dp
-            } else {
-                lerp(0.dp, MINI_PLAYER_CORNER_RADIUS, dragProgress)
-            }
-
-            // Initialize live coordinates when entering minimized mode and keep clamped after resize
-            LaunchedEffect(isMinimized, effectiveMarginX, maxMiniXPx, maxMiniYPx) {
-                if (isMinimized && !isMiniDragging && !isMiniPinching) {
-                    val targetX = resolvedMiniXPx.coerceIn(effectiveMarginX, maxMiniXPx)
-                    val targetY = resolvedMiniYPx.coerceIn(marginPx, maxMiniYPx)
-                    if (miniXLive != targetX || miniYLive != targetY || miniPosXPx != targetX || miniPosYPx != targetY) {
-                        Snapshot.withMutableSnapshot {
-                            miniXLive = targetX
-                            miniYLive = targetY
-                            miniPosXPx = targetX
-                            miniPosYPx = targetY
-                        }
+            // Initialize live transform when entering minimized mode or when saved bounds change
+            LaunchedEffect(isMinimizedSettled, miniWidthPx, resolvedMiniXPx, resolvedMiniYPx) {
+                if (isMinimizedSettled && !isMiniDragging && !isMiniPinching && miniSettleJob?.isActive != true) {
+                    Snapshot.withMutableSnapshot {
+                        miniWidthPxLive = miniWidthPx
+                        miniXLive = resolvedMiniXPx
+                        miniYLive = resolvedMiniYPx
+                        miniPosXPx = resolvedMiniXPx
+                        miniPosYPx = resolvedMiniYPx
                     }
                 }
             }
@@ -447,65 +438,181 @@ fun MainScreen(
                 label = "miniBackdropAlpha",
             )
 
-            val currentMaxMiniWidth by rememberUpdatedState(maxMiniWidth)
-            val currentMiniWidth by rememberUpdatedState(miniWidth)
+            val currentIsImmersive by rememberUpdatedState(isImmersive)
+            val currentIsMinimizedSettled by rememberUpdatedState(isMinimizedSettled)
+            val currentContainerWidthPx by rememberUpdatedState(containerWidthPx)
+            val currentMiniWidthPx by rememberUpdatedState(miniWidthPx)
             val currentEffectiveMarginX by rememberUpdatedState(effectiveMarginX)
             val currentMaxMiniXPx by rememberUpdatedState(maxMiniXPx)
             val currentMaxMiniYPx by rememberUpdatedState(maxMiniYPx)
-            val currentIsImmersive by rememberUpdatedState(isImmersive)
-            val currentIsMinimized by rememberUpdatedState(isMinimized)
-            val currentUseMiniAnimOffset by rememberUpdatedState(useMiniAnimOffset)
             val currentResolvedMiniXPx by rememberUpdatedState(resolvedMiniXPx)
             val currentDragProgress by rememberUpdatedState(dragProgress)
             val currentAnchoredOffsetPx by rememberUpdatedState(currentOffsetPx)
 
-            val showMiniChrome = !isImmersive && (isMinimized || dragProgress > 0.35f)
-            Surface(
-                color = Color.Black,
-                shape = RoundedCornerShape(currentCornerRadius),
-                border = if (showMiniChrome) {
-                    BorderStroke(1.dp, Color.White.copy(alpha = 0.16f * dragProgress))
-                } else {
-                    null
-                },
-                shadowElevation = if (showMiniChrome) 12.dp else 0.dp,
+            // 1) Video Layer — NEVER changes layout size during minimize/drag/pinch
+            Box(
                 modifier = Modifier
-                    .width(currentPlayerWidth)
-                    .height(currentPlayerHeight)
-                    // Read live transform state strictly inside placement/layer lambdas -> zero recomposition
-                    .offset {
-                        val x = when {
-                            currentIsImmersive -> 0f
-                            currentUseMiniAnimOffset -> miniXLive
-                            else -> currentResolvedMiniXPx * currentDragProgress
-                        }
-                        val y = when {
-                            currentIsImmersive -> 0f
-                            currentUseMiniAnimOffset -> miniYLive
-                            else -> currentAnchoredOffsetPx
-                        }
-                        IntOffset(x.roundToInt(), y.roundToInt())
-                    }
+                    .width(containerWidth)
+                    .height(if (isImmersive) containerHeight else expandedHeight)
                     .graphicsLayer {
-                        val s = if (currentIsMinimized) miniScaleLive else 1f
-                        scaleX = s
-                        scaleY = s
+                        if (currentIsImmersive) {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            translationX = 0f
+                            translationY = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            clip = false
+                            shadowElevation = 0f
+                        } else {
+                            val p = currentDragProgress
+                            val wPx = if (currentIsMinimizedSettled && miniWidthPxLive > 0f) {
+                                miniWidthPxLive
+                            } else {
+                                containerWidthPx + (currentMiniWidthPx - containerWidthPx) * p
+                            }
+                            val s = (wPx / currentContainerWidthPx.coerceAtLeast(1f)).coerceAtLeast(0.05f)
+                            val x = if (currentIsMinimizedSettled) miniXLive else currentResolvedMiniXPx * p
+                            val y = if (currentIsMinimizedSettled) miniYLive else currentAnchoredOffsetPx
+                            val crPx = miniCornerRadiusPx * p
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            translationX = x
+                            translationY = y
+                            scaleX = s
+                            scaleY = s
+                            shape = RoundedCornerShape(crPx / s)
+                            clip = crPx > 0.5f
+                            shadowElevation = if (p > 0.35f) miniShadowPx else 0f
+                        }
                     }
-                    .anchoredDraggable(
-                        state = anchoredDraggableState,
-                        orientation = Orientation.Vertical,
-                        enabled = !isImmersive && !isMinimized,
-                    ),
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
             ) {
+                VideoPlayerSurface(
+                    playerViewModel = playerViewModel,
+                    resizeMode = resizeMode,
+                    activeYouTubeVideoId = activeYouTubeVideoId,
+                    keepYouTubeAliveInBackground = isInPipMode || playerState.isPlaying,
+                )
+            }
+
+            // 2) Fullscreen / Expanded Controls Layer (always crisp 1:1 unscaled).
+            // Keep the anchoredDraggable host composed throughout the entire swipe-down
+            // transition (not gated on dragProgress < 0.25f or currentValue) so dragging
+            // never cancels mid-gesture.
+            if (!isInPipMode && (isFullscreen || !isMinimizedSettled)) {
+                val controlsAlpha = if (isFullscreen) {
+                    1f
+                } else {
+                    (1f - dragProgress * 4f).coerceIn(0f, 1f)
+                }
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black)
+                        .width(containerWidth)
+                        .height(if (isFullscreen) containerHeight else expandedHeight)
                         .then(
-                            if (isMinimized) {
+                            if (!isFullscreen) {
+                                Modifier.anchoredDraggable(
+                                    state = anchoredDraggableState,
+                                    orientation = Orientation.Vertical,
+                                    enabled = true,
+                                )
+                            } else {
                                 Modifier
-                                    // Smooth GPU-scaled two-finger pinch with temporary overscroll
-                                    // and atomic commit on settle so there is zero double-scale flicker.
+                            }
+                        ),
+                ) {
+                    if (isFullscreen || dragProgress < 0.25f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = controlsAlpha }
+                        ) {
+                            YouTubePlayerControls(
+                                playerState = playerState,
+                                isFullscreen = isFullscreen,
+                                resizeMode = resizeMode,
+                                availableQualities = availableQualities,
+                                selectedQuality = selectedQuality,
+                                activeVideoHeight = activeVideoHeight,
+                                captionsEnabled = captionsEnabled,
+                                isYouTube = activeYouTubeVideoId != null,
+                                showPipButton = isPipSupported,
+                                onEnterPip = onEnterPip,
+                                onPlayPauseToggle = {
+                                    if (playerState.isPlaying) {
+                                        playerViewModel.pause()
+                                    } else {
+                                        playerViewModel.play()
+                                    }
+                                },
+                                onSeekTo = { positionMs ->
+                                    playerViewModel.seekTo(positionMs)
+                                },
+                                onToggleFullscreen = { isFullscreen = !isFullscreen },
+                                onPlaybackSpeedChange = { speed ->
+                                    playerViewModel.setPlaybackSpeed(speed)
+                                },
+                                onSelectQuality = { quality ->
+                                    playerViewModel.selectQuality(quality)
+                                },
+                                onToggleCaptions = {
+                                    playerViewModel.toggleCaptions()
+                                },
+                                onToggleResizeMode = {
+                                    resizeMode =
+                                        if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        } else {
+                                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3) Floating Mini-Player Gesture & Crisp Unscaled Overlay Layer
+            if (!isImmersive && (isMinimizedSettled || dragProgress > 0.35f)) {
+                val miniAlpha = ((dragProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                var lastPinchEndTimeMs by remember { mutableStateOf(0L) }
+
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            val x = if (currentIsMinimizedSettled) miniXLive else currentResolvedMiniXPx * currentDragProgress
+                            val y = if (currentIsMinimizedSettled) miniYLive else currentAnchoredOffsetPx
+                            IntOffset(x.roundToInt(), y.roundToInt())
+                        }
+                        .layout { measurable, _ ->
+                            val p = currentDragProgress
+                            val wPx = if (currentIsMinimizedSettled && miniWidthPxLive > 0f) {
+                                miniWidthPxLive
+                            } else {
+                                currentContainerWidthPx + (currentMiniWidthPx - currentContainerWidthPx) * p
+                            }
+                            val hPx = wPx * 9f / 16f
+                            val placeable = measurable.measure(
+                                Constraints.fixed(
+                                    wPx.roundToInt().coerceAtLeast(1),
+                                    hPx.roundToInt().coerceAtLeast(1),
+                                )
+                            )
+                            layout(placeable.width, placeable.height) {
+                                placeable.place(0, 0)
+                            }
+                        }
+                        .graphicsLayer { alpha = miniAlpha }
+                        .border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(MINI_PLAYER_CORNER_RADIUS),
+                        )
+                        .clip(RoundedCornerShape(MINI_PLAYER_CORNER_RADIUS))
+                        .then(
+                            if (isMinimizedSettled) {
+                                Modifier
+                                    // Smooth single-variable pinch resize (zero VideoPlayerSurface resize, zero flicker!)
                                     .pointerInput(Unit) {
                                         val settleSpec = spring<Float>(
                                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -513,7 +620,6 @@ fun MainScreen(
                                         )
                                         awaitEachGesture {
                                             var didPinch = false
-                                            var accumulatedScale = 1f
                                             do {
                                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                                 val pressedCount = event.changes.count { it.pressed }
@@ -523,78 +629,66 @@ fun MainScreen(
                                                         didPinch = true
                                                         isMiniPinching = true
                                                         miniBackdropVisible = true
-                                                        accumulatedScale = miniScaleLive
+                                                        if (miniWidthPxLive <= 0f) {
+                                                            miniWidthPxLive = currentMiniWidthPx
+                                                        }
                                                     }
                                                     val zoom = event.calculateZoom()
                                                     if (zoom != 1f) {
-                                                        val minScale = MIN_MINI_PLAYER_WIDTH.value / currentMiniWidth.value
-                                                        val maxOverscrollScale =
-                                                            (currentMaxMiniWidth.value / currentMiniWidth.value) * 1.35f
-                                                        accumulatedScale = (accumulatedScale * zoom)
-                                                            .coerceIn(minScale * 0.85f, maxOverscrollScale.coerceAtLeast(1.35f))
-                                                        miniScaleLive = accumulatedScale
+                                                        val oldW = miniWidthPxLive
+                                                        val oldH = oldW * 9f / 16f
+                                                        val centerX = miniXLive + oldW / 2f
+                                                        val centerY = miniYLive + oldH / 2f
+                                                        val newW = (oldW * zoom)
+                                                            .coerceIn(minMiniWidthPx * 0.85f, maxMiniWidthPx * 1.35f)
+                                                        val newH = newW * 9f / 16f
+                                                        Snapshot.withMutableSnapshot {
+                                                            miniWidthPxLive = newW
+                                                            miniXLive = centerX - newW / 2f
+                                                            miniYLive = centerY - newH / 2f
+                                                        }
                                                     }
                                                     event.changes.forEach { it.consume() }
                                                 }
                                             } while (event.changes.any { it.pressed })
 
                                             if (didPinch) {
-                                                val oldWidthDp = currentMiniWidth.value
-                                                val oldWidthPx = with(density) { currentMiniWidth.toPx() }
-                                                val oldHeightPx = oldWidthPx * 9f / 16f
-                                                val centerX = miniXLive + oldWidthPx / 2f
-                                                val centerY = miniYLive + oldHeightPx / 2f
+                                                lastPinchEndTimeMs = System.currentTimeMillis()
+                                                val startW = miniWidthPxLive
+                                                val startH = startW * 9f / 16f
+                                                val centerX = miniXLive + startW / 2f
+                                                val centerY = miniYLive + startH / 2f
 
-                                                val newWidthDp = (oldWidthDp * accumulatedScale)
-                                                    .coerceIn(MIN_MINI_PLAYER_WIDTH.value, currentMaxMiniWidth.value)
-                                                val clampedScale = (newWidthDp / oldWidthDp).coerceAtLeast(0.01f)
-                                                val newWidthPx = with(density) { newWidthDp.dp.toPx() }
-                                                val newHeightPx = newWidthPx * 9f / 16f
-                                                val newMarginX = if (newWidthPx >= containerWidthPx - marginPx * 2f) {
-                                                    ((containerWidthPx - newWidthPx) / 2f).coerceAtLeast(0f)
+                                                val targetW = startW.coerceIn(minMiniWidthPx, maxMiniWidthPx)
+                                                val targetH = targetW * 9f / 16f
+                                                val newMarginX = if (targetW >= containerWidthPx - marginPx * 2f) {
+                                                    ((containerWidthPx - targetW) / 2f).coerceAtLeast(0f)
                                                 } else {
                                                     marginPx
                                                 }
-                                                val newMaxX = (containerWidthPx - newWidthPx - newMarginX).coerceAtLeast(newMarginX)
-                                                val newMaxY = (containerHeightPx - newHeightPx - marginPx).coerceAtLeast(marginPx)
-                                                val targetX = (centerX - newWidthPx / 2f).coerceIn(newMarginX, newMaxX)
-                                                val targetY = (centerY - newHeightPx / 2f).coerceIn(marginPx, newMaxY)
-                                                // Keep center anchored to the target while scaling from oldWidth -> newWidth
-                                                val scaledAnimX = targetX + (newWidthPx - oldWidthPx) / 2f
-                                                val scaledAnimY = targetY + (newHeightPx - oldHeightPx) / 2f
+                                                val newMaxX = (containerWidthPx - targetW - newMarginX).coerceAtLeast(newMarginX)
+                                                val newMaxY = (containerHeightPx - targetH - marginPx).coerceAtLeast(marginPx)
+                                                val targetX = (centerX - targetW / 2f).coerceIn(newMarginX, newMaxX)
+                                                val targetY = (centerY - targetH / 2f).coerceIn(marginPx, newMaxY)
+                                                val targetWidthDp = with(density) { targetW.toDp().value }
 
                                                 miniSettleJob?.cancel()
                                                 miniSettleJob = scope.launch {
-                                                    // 1) Spring scale to clampedScale & glide center inside bounds
-                                                    //    with zero layout changes during the animation.
-                                                    val scaleAnim = Animatable(miniScaleLive)
+                                                    val wAnim = Animatable(startW)
                                                     val xAnim = Animatable(miniXLive)
                                                     val yAnim = Animatable(miniYLive)
                                                     val j1 = launch {
-                                                        scaleAnim.animateTo(clampedScale, settleSpec) {
-                                                            miniScaleLive = value
-                                                        }
+                                                        wAnim.animateTo(targetW, settleSpec) { miniWidthPxLive = value }
                                                     }
                                                     val j2 = launch {
-                                                        xAnim.animateTo(scaledAnimX, settleSpec) {
-                                                            miniXLive = value
-                                                        }
+                                                        xAnim.animateTo(targetX, settleSpec) { miniXLive = value }
                                                     }
                                                     val j3 = launch {
-                                                        yAnim.animateTo(scaledAnimY, settleSpec) {
-                                                            miniYLive = value
-                                                        }
+                                                        yAnim.animateTo(targetY, settleSpec) { miniYLive = value }
                                                     }
                                                     joinAll(j1, j2, j3)
-
-                                                    // 2) Truly atomic single-frame Compose snapshot:
-                                                    //    scale, offset, and final width update together so there
-                                                    //    is zero intermediate frame or post-resize flicker.
                                                     Snapshot.withMutableSnapshot {
-                                                        miniScaleLive = 1f
-                                                        miniXLive = targetX
-                                                        miniYLive = targetY
-                                                        miniPlayerWidthDp = newWidthDp
+                                                        miniPlayerWidthDp = targetWidthDp
                                                         miniPosXPx = targetX
                                                         miniPosYPx = targetY
                                                         isMiniPinching = false
@@ -608,10 +702,12 @@ fun MainScreen(
                                     .pointerInput(Unit) {
                                         detectTapGestures(
                                             onTap = {
-                                                scope.launch {
-                                                    anchoredDraggableState.animateTo(
-                                                        PlayerDockState.EXPANDED
-                                                    )
+                                                if (System.currentTimeMillis() - lastPinchEndTimeMs >= 250L) {
+                                                    scope.launch {
+                                                        anchoredDraggableState.animateTo(
+                                                            PlayerDockState.EXPANDED
+                                                        )
+                                                    }
                                                 }
                                             }
                                         )
@@ -660,14 +756,10 @@ fun MainScreen(
                                                     val xAnim = Animatable(miniXLive)
                                                     val yAnim = Animatable(miniYLive)
                                                     val j1 = launch {
-                                                        xAnim.animateTo(projectedX, glideSpec) {
-                                                            miniXLive = value
-                                                        }
+                                                        xAnim.animateTo(projectedX, glideSpec) { miniXLive = value }
                                                     }
                                                     val j2 = launch {
-                                                        yAnim.animateTo(projectedY, glideSpec) {
-                                                            miniYLive = value
-                                                        }
+                                                        yAnim.animateTo(projectedY, glideSpec) { miniYLive = value }
                                                     }
                                                     joinAll(j1, j2)
                                                     Snapshot.withMutableSnapshot {
@@ -688,152 +780,80 @@ fun MainScreen(
                                 Modifier
                             }
                         ),
-                    contentAlignment = Alignment.Center,
                 ) {
-                    VideoPlayerSurface(
-                        playerViewModel = playerViewModel,
-                        resizeMode = resizeMode,
-                        activeYouTubeVideoId = activeYouTubeVideoId,
-                        keepYouTubeAliveInBackground = isInPipMode || playerState.isPlaying,
-                    )
-
-                    if (!isInPipMode && (isFullscreen || dragProgress < 0.25f)) {
-                        val controlsAlpha = if (isFullscreen) {
-                            1f
-                        } else {
-                            (1f - dragProgress * 4f).coerceIn(0f, 1f)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .alpha(controlsAlpha)
-                        ) {
-                            YouTubePlayerControls(
-                                playerState = playerState,
-                                isFullscreen = isFullscreen,
-                                resizeMode = resizeMode,
-                                availableQualities = availableQualities,
-                                selectedQuality = selectedQuality,
-                                activeVideoHeight = activeVideoHeight,
-                                captionsEnabled = captionsEnabled,
-                                isYouTube = activeYouTubeVideoId != null,
-                                showPipButton = isPipSupported,
-                                onEnterPip = onEnterPip,
-                                onPlayPauseToggle = {
-                                    if (playerState.isPlaying) {
-                                        playerViewModel.pause()
-                                    } else {
-                                        playerViewModel.play()
-                                    }
-                                },
-                                onSeekTo = { positionMs ->
-                                    playerViewModel.seekTo(positionMs)
-                                },
-                                onToggleFullscreen = { isFullscreen = !isFullscreen },
-                                onPlaybackSpeedChange = { speed ->
-                                    playerViewModel.setPlaybackSpeed(speed)
-                                },
-                                onSelectQuality = { quality ->
-                                    playerViewModel.selectQuality(quality)
-                                },
-                                onToggleCaptions = {
-                                    playerViewModel.toggleCaptions()
-                                },
-                                onToggleResizeMode = {
-                                    resizeMode =
-                                        if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
-                                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                        } else {
-                                            AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                        }
-                                },
-                            )
-                        }
+                    // Top-left Play/Pause button (compact circle backdrop fades after timeout)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = miniBackdropAlpha))
+                            .clickable {
+                                if (playerState.isPlaying) {
+                                    playerViewModel.pause()
+                                } else {
+                                    playerViewModel.play()
+                                }
+                                miniBackdropVisible = true
+                                miniInteractionCounter++
+                            },
+                    ) {
+                        Icon(
+                            imageVector = if (playerState.isPlaying) {
+                                Icons.Filled.Pause
+                            } else {
+                                Icons.Filled.PlayArrow
+                            },
+                            contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                            tint = YouTubeOnSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
 
-                    // Minimal floating PiP-style overlay controls when minimized
-                    if (!isImmersive && dragProgress > 0.35f) {
-                        val miniAlpha = ((dragProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                    // Top-right Close (X) button (compact circle backdrop fades after timeout)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = miniBackdropAlpha))
+                            .clickable {
+                                playerViewModel.stop()
+                                isPlayerVisible = false
+                            },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Dismiss player",
+                            tint = YouTubeOnSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    // Thin red progress bar along bottom edge
+                    val progress = if (playerState.duration > 0L) {
+                        (playerState.currentPosition.toFloat() / playerState.duration.toFloat())
+                            .coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Color.White.copy(alpha = 0.25f))
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .alpha(miniAlpha)
-                        ) {
-                            // Top-left Play/Pause button (compact circle backdrop fades after timeout)
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(5.dp)
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = miniBackdropAlpha))
-                                    .clickable {
-                                        if (playerState.isPlaying) {
-                                            playerViewModel.pause()
-                                        } else {
-                                            playerViewModel.play()
-                                        }
-                                        miniBackdropVisible = true
-                                        miniInteractionCounter++
-                                    },
-                            ) {
-                                Icon(
-                                    imageVector = if (playerState.isPlaying) {
-                                        Icons.Filled.Pause
-                                    } else {
-                                        Icons.Filled.PlayArrow
-                                    },
-                                    contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                    tint = YouTubeOnSurface,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-
-                            // Top-right Close (X) button (compact circle backdrop fades after timeout)
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(5.dp)
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = miniBackdropAlpha))
-                                    .clickable {
-                                        playerViewModel.stop()
-                                        isPlayerVisible = false
-                                    },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Dismiss player",
-                                    tint = YouTubeOnSurface,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-
-                            // Thin red progress bar along bottom edge
-                            val progress = if (playerState.duration > 0L) {
-                                (playerState.currentPosition.toFloat() / playerState.duration.toFloat())
-                                    .coerceIn(0f, 1f)
-                            } else {
-                                0f
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .background(Color.White.copy(alpha = 0.25f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(progress)
-                                        .fillMaxHeight()
-                                        .background(YouTubeAccent)
-                                )
-                            }
-                        }
+                                .fillMaxWidth(progress)
+                                .fillMaxHeight()
+                                .background(YouTubeAccent)
+                        )
                     }
                 }
             }
