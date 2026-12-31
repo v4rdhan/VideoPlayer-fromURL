@@ -170,7 +170,7 @@ fun MainScreen(
     var miniPosYPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
     val miniAnimX = remember { Animatable(0f) }
     val miniAnimY = remember { Animatable(0f) }
-    val pinchScale = remember { Animatable(1f) }
+    var pinchScale by remember { mutableFloatStateOf(1f) }
     var isMiniDragging by remember { mutableStateOf(false) }
     var isMiniPinching by remember { mutableStateOf(false) }
     var miniBackdropVisible by remember { mutableStateOf(true) }
@@ -186,8 +186,8 @@ fun MainScreen(
             positionalThreshold = { totalDistance -> totalDistance * 0.35f },
             velocityThreshold = { with(density) { 400.dp.toPx() } },
             snapAnimationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
+                dampingRatio = 0.78f,
+                stiffness = Spring.StiffnessLow,
             ),
             decayAnimationSpec = splineBasedDecay(density),
         )
@@ -460,7 +460,7 @@ fun MainScreen(
                         IntOffset(x.roundToInt(), y.roundToInt())
                     }
                     .graphicsLayer {
-                        val s = if (currentIsMinimized) pinchScale.value else 1f
+                        val s = if (currentIsMinimized) pinchScale else 1f
                         scaleX = s
                         scaleY = s
                     }
@@ -486,7 +486,7 @@ fun MainScreen(
                                         )
                                         awaitEachGesture {
                                             var didPinch = false
-                                            var liveScale = 1f
+                                            var accumulatedScale = 1f
                                             do {
                                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                                 val pressedCount = event.changes.count { it.pressed }
@@ -495,16 +495,16 @@ fun MainScreen(
                                                         didPinch = true
                                                         isMiniPinching = true
                                                         miniBackdropVisible = true
-                                                        liveScale = pinchScale.value
+                                                        accumulatedScale = pinchScale
                                                     }
                                                     val zoom = event.calculateZoom()
                                                     if (zoom != 1f) {
                                                         val minScale = MIN_MINI_PLAYER_WIDTH.value / currentMiniWidth.value
                                                         val maxOverscrollScale =
                                                             (currentMaxMiniWidth.value / currentMiniWidth.value) * 1.35f
-                                                        liveScale = (liveScale * zoom)
+                                                        accumulatedScale = (accumulatedScale * zoom)
                                                             .coerceIn(minScale * 0.85f, maxOverscrollScale.coerceAtLeast(1.35f))
-                                                        scope.launch { pinchScale.snapTo(liveScale) }
+                                                        pinchScale = accumulatedScale
                                                     }
                                                     event.changes.forEach { it.consume() }
                                                 }
@@ -516,7 +516,7 @@ fun MainScreen(
                                                 val centerX = miniAnimX.value + oldWidthPx / 2f
                                                 val centerY = miniAnimY.value + oldHeightPx / 2f
 
-                                                val newWidthDp = (currentMiniWidth.value * liveScale)
+                                                val newWidthDp = (currentMiniWidth.value * accumulatedScale)
                                                     .coerceIn(MIN_MINI_PLAYER_WIDTH.value, currentMaxMiniWidth.value)
                                                 val newWidthPx = with(density) { newWidthDp.dp.toPx() }
                                                 val newHeightPx = newWidthPx * 9f / 16f
@@ -534,10 +534,19 @@ fun MainScreen(
                                                 miniPlayerWidthDp = newWidthDp
                                                 miniPosXPx = targetX
                                                 miniPosYPx = targetY
+                                                
+                                                // Animate pinchScale back to 1.0 with smooth spring
+                                                val finalScale = accumulatedScale
                                                 scope.launch {
-                                                    launch { pinchScale.animateTo(1f, settleSpec) }
                                                     launch { miniAnimX.animateTo(targetX, settleSpec) }
                                                     launch { miniAnimY.animateTo(targetY, settleSpec) }
+                                                    launch {
+                                                        val scaleAnimatable = Animatable(finalScale)
+                                                        scaleAnimatable.animateTo(1f, settleSpec) { 
+                                                            pinchScale = value
+                                                        }
+                                                        pinchScale = 1f
+                                                    }
                                                 }
                                                 isMiniPinching = false
                                                 miniInteractionCounter++

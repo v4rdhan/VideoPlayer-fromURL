@@ -1,0 +1,143 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "1. Update `AnchoredDraggableState` spring configuration for smoother minimize transition": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740453509
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740466013
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740751360
+      }
+    ],
+    "2. Replace `pinchScale` Animatable with direct mutable state": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740455141
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740757056
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740912517
+      }
+    ],
+    "3. Refactor pinch gesture loop to use frame-synchronized updates": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740455258
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740918622
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741034749
+      }
+    ],
+    "4. Update pinch settlement to animate `pinchScale` back to 1.0": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740455382
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741042174
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741123863
+      }
+    ],
+    "5. Manual testing: Verify smooth minimize transition": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740455473
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741130766
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741370442
+      }
+    ],
+    "6. Manual testing: Verify pinch gesture stability": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740455574
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741375527
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741499655
+      }
+    ],
+    "7. Regression testing: Velocity and positional thresholds": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740455714
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741506766
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741850399
+      }
+    ],
+    "8. Regression testing: Position memory across minimize-expand cycles": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740455787
+      },
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798741856590
+      }
+    ],
+    "9. Regression testing: Interaction preservation": [
+      {
+        "executionId": "e48f9ba9-0158-4c40-baa8-d256c39ce1d2",
+        "chatSessionId": "sess_05ef030e-8b27-4397-b1e2-cef86aac24b4",
+        "timestamp": 1798740455868
+      }
+    ]
+  }
+}
