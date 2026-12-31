@@ -2,6 +2,7 @@ package com.videoplayer.app
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -10,11 +11,12 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -83,6 +85,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,6 +124,7 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.Abs
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -170,7 +174,7 @@ fun MainScreen(
     var miniPosYPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
     val miniAnimX = remember { Animatable(0f) }
     val miniAnimY = remember { Animatable(0f) }
-    var pinchScale by remember { mutableFloatStateOf(1f) }
+    val pinchScale = remember { Animatable(1f) }
     var isMiniDragging by remember { mutableStateOf(false) }
     var isMiniPinching by remember { mutableStateOf(false) }
     var miniBackdropVisible by remember { mutableStateOf(true) }
@@ -184,12 +188,12 @@ fun MainScreen(
         AnchoredDraggableState(
             initialValue = PlayerDockState.EXPANDED,
             positionalThreshold = { totalDistance -> totalDistance * 0.35f },
-            velocityThreshold = { with(density) { 400.dp.toPx() } },
-            snapAnimationSpec = spring(
-                dampingRatio = 0.78f,
-                stiffness = Spring.StiffnessLow,
+            velocityThreshold = { with(density) { 900.dp.toPx() } },
+            snapAnimationSpec = tween(
+                durationMillis = 420,
+                easing = FastOutSlowInEasing,
             ),
-            decayAnimationSpec = splineBasedDecay(density),
+            decayAnimationSpec = exponentialDecay(frictionMultiplier = 5f),
         )
     }
 
@@ -306,11 +310,7 @@ fun MainScreen(
             (currentOffsetPx / minimizedTopOffsetPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         }
 
-        val feedTopPadding = if (!isPlayerVisible) {
-            0.dp
-        } else {
-            lerp(expandedHeight, 0.dp, dragProgress)
-        }
+        val expandedHeightPx = with(density) { expandedHeight.toPx() }
         val feedBottomPadding = if (isPlayerVisible && dragProgress > 0.5f) {
             miniHeight + MINI_PLAYER_MARGIN + 12.dp
         } else {
@@ -318,11 +318,19 @@ fun MainScreen(
         }
 
         // ── Scrollable Feed (URL input card + Recent URLs) ────────────────
+        // Translate on the GPU layer instead of animating paddingTop so the
+        // LazyColumn does not re-layout on every frame during swipe-down.
         if (!isImmersive) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = feedTopPadding),
+                    .graphicsLayer {
+                        translationY = if (!isPlayerVisible) {
+                            0f
+                        } else {
+                            expandedHeightPx * (1f - dragProgress)
+                        }
+                    },
                 contentPadding = PaddingValues(
                     start = 12.dp,
                     end = 12.dp,
@@ -384,6 +392,9 @@ fun MainScreen(
             }
             val isMinimized = !isImmersive &&
                 anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED
+            val useMiniAnimOffset = !isImmersive &&
+                anchoredDraggableState.settledValue == PlayerDockState.MINIMIZED &&
+                !anchoredDraggableState.isAnimationRunning
 
             val currentCornerRadius = if (isImmersive) {
                 0.dp
@@ -391,7 +402,7 @@ fun MainScreen(
                 lerp(0.dp, MINI_PLAYER_CORNER_RADIUS, dragProgress)
             }
 
-            // Initialize Animatables when entering minimized mode and smoothly clamp after resize
+            // Initialize Animatables when entering minimized mode and keep clamped after resize
             LaunchedEffect(isMinimized, effectiveMarginX, maxMiniXPx, maxMiniYPx) {
                 if (isMinimized && !isMiniDragging && !isMiniPinching) {
                     val targetX = resolvedMiniXPx.coerceIn(effectiveMarginX, maxMiniXPx)
@@ -429,6 +440,7 @@ fun MainScreen(
             val currentMaxMiniYPx by rememberUpdatedState(maxMiniYPx)
             val currentIsImmersive by rememberUpdatedState(isImmersive)
             val currentIsMinimized by rememberUpdatedState(isMinimized)
+            val currentUseMiniAnimOffset by rememberUpdatedState(useMiniAnimOffset)
             val currentResolvedMiniXPx by rememberUpdatedState(resolvedMiniXPx)
             val currentDragProgress by rememberUpdatedState(dragProgress)
             val currentAnchoredOffsetPx by rememberUpdatedState(currentOffsetPx)
@@ -449,18 +461,18 @@ fun MainScreen(
                     .offset {
                         val x = when {
                             currentIsImmersive -> 0f
-                            currentIsMinimized -> miniAnimX.value
+                            currentUseMiniAnimOffset -> miniAnimX.value
                             else -> currentResolvedMiniXPx * currentDragProgress
                         }
                         val y = when {
                             currentIsImmersive -> 0f
-                            currentIsMinimized -> miniAnimY.value
+                            currentUseMiniAnimOffset -> miniAnimY.value
                             else -> currentAnchoredOffsetPx
                         }
                         IntOffset(x.roundToInt(), y.roundToInt())
                     }
                     .graphicsLayer {
-                        val s = if (currentIsMinimized) pinchScale else 1f
+                        val s = if (currentIsMinimized) pinchScale.value else 1f
                         scaleX = s
                         scaleY = s
                     }
@@ -478,7 +490,7 @@ fun MainScreen(
                             if (isMinimized) {
                                 Modifier
                                     // Smooth GPU-scaled two-finger pinch with temporary overscroll
-                                    // and spring-back capped at full screen width.
+                                    // and atomic commit on settle so there is zero double-scale flicker.
                                     .pointerInput(Unit) {
                                         val settleSpec = spring<Float>(
                                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -495,7 +507,7 @@ fun MainScreen(
                                                         didPinch = true
                                                         isMiniPinching = true
                                                         miniBackdropVisible = true
-                                                        accumulatedScale = pinchScale
+                                                        accumulatedScale = pinchScale.value
                                                     }
                                                     val zoom = event.calculateZoom()
                                                     if (zoom != 1f) {
@@ -504,20 +516,22 @@ fun MainScreen(
                                                             (currentMaxMiniWidth.value / currentMiniWidth.value) * 1.35f
                                                         accumulatedScale = (accumulatedScale * zoom)
                                                             .coerceIn(minScale * 0.85f, maxOverscrollScale.coerceAtLeast(1.35f))
-                                                        pinchScale = accumulatedScale
+                                                        scope.launch { pinchScale.snapTo(accumulatedScale) }
                                                     }
                                                     event.changes.forEach { it.consume() }
                                                 }
                                             } while (event.changes.any { it.pressed })
 
                                             if (didPinch) {
+                                                val oldWidthDp = currentMiniWidth.value
                                                 val oldWidthPx = with(density) { currentMiniWidth.toPx() }
                                                 val oldHeightPx = oldWidthPx * 9f / 16f
                                                 val centerX = miniAnimX.value + oldWidthPx / 2f
                                                 val centerY = miniAnimY.value + oldHeightPx / 2f
 
-                                                val newWidthDp = (currentMiniWidth.value * accumulatedScale)
+                                                val newWidthDp = (oldWidthDp * accumulatedScale)
                                                     .coerceIn(MIN_MINI_PLAYER_WIDTH.value, currentMaxMiniWidth.value)
+                                                val clampedScale = (newWidthDp / oldWidthDp).coerceAtLeast(0.01f)
                                                 val newWidthPx = with(density) { newWidthDp.dp.toPx() }
                                                 val newHeightPx = newWidthPx * 9f / 16f
                                                 val newMarginX = if (newWidthPx >= containerWidthPx - marginPx * 2f) {
@@ -529,27 +543,31 @@ fun MainScreen(
                                                 val newMaxY = (containerHeightPx - newHeightPx - marginPx).coerceAtLeast(marginPx)
                                                 val targetX = (centerX - newWidthPx / 2f).coerceIn(newMarginX, newMaxX)
                                                 val targetY = (centerY - newHeightPx / 2f).coerceIn(marginPx, newMaxY)
+                                                // Keep center anchored to the target while scaling from oldWidth -> newWidth
+                                                val scaledAnimX = targetX + (newWidthPx - oldWidthPx) / 2f
+                                                val scaledAnimY = targetY + (newHeightPx - oldHeightPx) / 2f
 
-                                                // Commit final size and smoothly spring back inside screen bounds
-                                                miniPlayerWidthDp = newWidthDp
-                                                miniPosXPx = targetX
-                                                miniPosYPx = targetY
-                                                
-                                                // Animate pinchScale back to 1.0 with smooth spring
-                                                val finalScale = accumulatedScale
                                                 scope.launch {
-                                                    launch { miniAnimX.animateTo(targetX, settleSpec) }
-                                                    launch { miniAnimY.animateTo(targetY, settleSpec) }
-                                                    launch {
-                                                        val scaleAnimatable = Animatable(finalScale)
-                                                        scaleAnimatable.animateTo(1f, settleSpec) { 
-                                                            pinchScale = value
-                                                        }
-                                                        pinchScale = 1f
+                                                    // 1) Spring scale to clampedScale & glide center inside bounds
+                                                    //    with zero layout changes during the animation.
+                                                    val j1 = launch { pinchScale.animateTo(clampedScale, settleSpec) }
+                                                    val j2 = launch { miniAnimX.animateTo(scaledAnimX, settleSpec) }
+                                                    val j3 = launch { miniAnimY.animateTo(scaledAnimY, settleSpec) }
+                                                    joinAll(j1, j2, j3)
+
+                                                    // 2) Commit final width/position and reset scale atomically
+                                                    //    so visual size is pixel-identical before and after commit.
+                                                    pinchScale.snapTo(1f)
+                                                    miniAnimX.snapTo(targetX)
+                                                    miniAnimY.snapTo(targetY)
+                                                    Snapshot.withMutableSnapshot {
+                                                        miniPlayerWidthDp = newWidthDp
+                                                        miniPosXPx = targetX
+                                                        miniPosYPx = targetY
+                                                        isMiniPinching = false
                                                     }
+                                                    miniInteractionCounter++
                                                 }
-                                                isMiniPinching = false
-                                                miniInteractionCounter++
                                             }
                                         }
                                     }
@@ -1047,9 +1065,10 @@ private fun VideoPlayerSurface(
             modifier = Modifier.fillMaxSize(),
         )
     } else {
-        // Remember the PlayerView to avoid recreating it on recomposition
+        // Inflate PlayerView with surface_type="texture_view" so graphicsLayer pinch scaling,
+        // rounded corners, and minimize transitions never trigger SurfaceView tearing/flicker.
         val playerView = remember {
-            PlayerView(context).apply {
+            (LayoutInflater.from(context).inflate(R.layout.player_view, null) as PlayerView).apply {
                 useController = false          // We build our own overlay
                 player = playerViewModel.exoPlayer
                 this.resizeMode = resizeMode
