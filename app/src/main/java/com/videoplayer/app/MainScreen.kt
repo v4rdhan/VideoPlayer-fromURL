@@ -30,47 +30,28 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -86,10 +67,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -100,15 +79,10 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -160,18 +134,14 @@ fun MainScreen(
     onPipEligibilityChanged: (Boolean) -> Unit = {},
 ) {
     val playerState by playerViewModel.playerState.collectAsStateWithLifecycle()
-    val recentUrls by playerViewModel.recentUrls.collectAsStateWithLifecycle()
     val availableQualities by playerViewModel.availableQualities.collectAsStateWithLifecycle()
     val selectedQuality by playerViewModel.selectedQuality.collectAsStateWithLifecycle()
     val activeVideoHeight by playerViewModel.activeVideoHeight.collectAsStateWithLifecycle()
     val activeYouTubeVideoId by playerViewModel.activeYouTubeVideoId.collectAsStateWithLifecycle()
     val captionsEnabled by playerViewModel.captionsEnabled.collectAsStateWithLifecycle()
 
-    var urlInput by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(DEFAULT_VIDEO_URL))
-    }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
-    var isPlayerVisible by rememberSaveable { mutableStateOf(true) }
+    var isPlayerVisible by rememberSaveable { mutableStateOf(false) }
     var resizeMode by rememberSaveable { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var miniPlayerWidthDp by rememberSaveable { mutableFloatStateOf(DEFAULT_MINI_PLAYER_WIDTH.value) }
     var miniPosXPx by rememberSaveable { mutableFloatStateOf(Float.NaN) }
@@ -191,6 +161,7 @@ fun MainScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val browserController = rememberYouTubeBrowserController()
 
     val anchoredDraggableState = remember(density) {
         AnchoredDraggableState(
@@ -208,7 +179,7 @@ fun MainScreen(
     val loadAndExpand: (String) -> Unit = { url ->
         val trimmed = url.trim()
         if (trimmed.isNotBlank()) {
-            urlInput = TextFieldValue(trimmed, TextRange(trimmed.length))
+            browserController.pauseMedia()
             isPlayerVisible = true
             playerViewModel.loadVideo(trimmed)
             scope.launch {
@@ -229,6 +200,14 @@ fun MainScreen(
         scope.launch {
             anchoredDraggableState.animateTo(PlayerDockState.MINIMIZED)
         }
+    }
+
+    BackHandler(
+        enabled = !isFullscreen &&
+            (!isPlayerVisible || anchoredDraggableState.currentValue == PlayerDockState.MINIMIZED) &&
+            browserController.canGoBack
+    ) {
+        browserController.goBack()
     }
 
     LaunchedEffect(isPlayerVisible, playerState.isPlaying) {
@@ -258,6 +237,7 @@ fun MainScreen(
     DisposableEffect(lifecycleOwner, playerViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
+                browserController.pauseMedia()
                 playerViewModel.pause()
             }
         }
@@ -326,71 +306,75 @@ fun MainScreen(
         }
 
         val expandedHeightPx = with(density) { expandedHeight.toPx() }
+        val currentIsImmersiveForBg by rememberUpdatedState(isImmersive)
+        val currentIsPlayerVisibleForBg by rememberUpdatedState(isPlayerVisible)
         val currentFeedDragProgress by rememberUpdatedState(dragProgress)
-        val feedBottomPadding = if (isPlayerVisible && (isMinimizedSettled || dragProgress > 0.5f)) {
-            miniHeight + MINI_PLAYER_MARGIN + 12.dp
-        } else {
-            16.dp
+        val isExpandedSettled = !isImmersive &&
+            isPlayerVisible &&
+            anchoredDraggableState.settledValue == PlayerDockState.EXPANDED &&
+            !anchoredDraggableState.isAnimationRunning
+
+        // ── Full-Screen YouTube Web App UI (100% app background) ──────────
+        // Kept composed during fullscreen/PiP (hidden via alpha = 0f) so
+        // scroll position, search state, and session survive orientation/PiP.
+        // GPU-translates smoothly during drag; only adjusts bottom padding
+        // once settled EXPANDED so m.youtube.com's bottom nav bar stays visible.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(bottom = if (isExpandedSettled) expandedHeight else 0.dp)
+                .graphicsLayer {
+                    translationY = if (!currentIsPlayerVisibleForBg) {
+                        0f
+                    } else {
+                        expandedHeightPx * (1f - currentFeedDragProgress)
+                    }
+                    alpha = if (currentIsImmersiveForBg) 0f else 1f
+                }
+        ) {
+            YouTubeBrowserView(
+                controller = browserController,
+                onVideoSelected = { canonicalUrl ->
+                    loadAndExpand(canonicalUrl)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
-        // ── Scrollable Feed (URL input card + Recent URLs) ────────────────
-        // Translate on the GPU layer instead of animating paddingTop so the
-        // LazyColumn does not re-layout on every frame during swipe-down.
-        if (!isImmersive) {
-            LazyColumn(
+        // Subtle dismissible playback error strip beneath the expanded player
+        val errorMsg = playerState.error
+        if (errorMsg != null && isPlayerVisible && !isImmersive && !isMinimizedSettled) {
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .align(Alignment.TopCenter)
+                    .padding(top = expandedHeight + 8.dp, start = 12.dp, end = 12.dp)
+                    .fillMaxWidth()
                     .graphicsLayer {
-                        translationY = if (!isPlayerVisible) {
-                            0f
-                        } else {
-                            expandedHeightPx * (1f - currentFeedDragProgress)
-                        }
-                    },
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = 12.dp,
-                    bottom = feedBottomPadding,
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                        alpha = (1f - currentFeedDragProgress * 3f).coerceIn(0f, 1f)
+                    }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(YouTubeSurface.copy(alpha = 0.96f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "url_input_card") {
-                    UrlInputCard(
-                        urlInput = urlInput,
-                        onUrlChange = { urlInput = it },
-                        onLoadClick = { loadAndExpand(urlInput.text) },
-                        error = playerState.error,
-                    )
-                }
-
-                item(key = "recent_header") {
-                    Text(
-                        text = "Recent URLs",
-                        color = YouTubeOnSurface,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-                    )
-                }
-
-                if (recentUrls.isEmpty()) {
-                    item(key = "recent_empty") {
-                        Text(
-                            text = "No recent streams yet. Tap Load above to start watching.",
-                            color = Color(0xFF888888),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                        )
-                    }
-                } else {
-                    items(items = recentUrls, key = { it }) { url ->
-                        RecentUrlRow(
-                            url = url,
-                            isCurrent = isPlayerVisible && url == playerState.videoUrl,
-                            onClick = { loadAndExpand(url) },
-                        )
-                    }
-                }
+                Text(
+                    text = "⚠ $errorMsg",
+                    color = YouTubeAccent,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Dismiss error",
+                    tint = YouTubeOnSurface,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable { playerViewModel.clearError() },
+                )
             }
         }
 
@@ -857,161 +841,6 @@ fun MainScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun UrlInputCard(
-    urlInput: TextFieldValue,
-    onUrlChange: (TextFieldValue) -> Unit,
-    onLoadClick: () -> Unit,
-    error: String?,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    var pendingSelectAll by remember { mutableStateOf(false) }
-    val currentUrlInput by rememberUpdatedState(urlInput)
-    val currentOnUrlChange by rememberUpdatedState(onUrlChange)
-
-    LaunchedEffect(isFocused) {
-        if (isFocused) {
-            pendingSelectAll = true
-            withFrameNanos { }
-            if (currentUrlInput.text.isNotEmpty()) {
-                currentOnUrlChange(
-                    currentUrlInput.copy(selection = TextRange(0, currentUrlInput.text.length))
-                )
-            }
-            pendingSelectAll = false
-        } else {
-            pendingSelectAll = false
-        }
-    }
-
-    LaunchedEffect(interactionSource) {
-        interactionSource.interactions.collect { interaction ->
-            if (interaction is PressInteraction.Release) {
-                withFrameNanos { }
-                if (currentUrlInput.text.isNotEmpty() && currentUrlInput.selection.collapsed) {
-                    currentOnUrlChange(
-                        currentUrlInput.copy(selection = TextRange(0, currentUrlInput.text.length))
-                    )
-                }
-            }
-        }
-    }
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = YouTubeSurface),
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { newValue ->
-                        val updated = if (
-                            pendingSelectAll &&
-                            newValue.text == currentUrlInput.text &&
-                            newValue.selection.collapsed &&
-                            newValue.text.isNotEmpty()
-                        ) {
-                            pendingSelectAll = false
-                            newValue.copy(selection = TextRange(0, newValue.text.length))
-                        } else {
-                            newValue
-                        }
-                        onUrlChange(updated)
-                    },
-                    interactionSource = interactionSource,
-                    modifier = Modifier.weight(1f),
-                    placeholder = {
-                        Text(
-                            text = "Enter stream URL…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF888888),
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = YouTubeOnSurface,
-                        unfocusedTextColor = YouTubeOnSurface,
-                        focusedBorderColor = YouTubeAccent,
-                        unfocusedBorderColor = Color(0xFF444444),
-                        cursorColor = YouTubeAccent,
-                        focusedContainerColor = Color(0xFF181818),
-                        unfocusedContainerColor = Color(0xFF181818),
-                    ),
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    keyboardOptions = KeyboardOptions.Default.copy(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { onLoadClick() }),
-                )
-
-                Button(
-                    onClick = onLoadClick,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = YouTubeAccent,
-                        contentColor = YouTubeOnSurface,
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Load", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-
-            error?.let { errorMsg ->
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "⚠ $errorMsg",
-                    color = YouTubeAccent,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecentUrlRow(
-    url: String,
-    isCurrent: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        color = Color(0xFF181818),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = if (isCurrent) Icons.Filled.PlayArrow else Icons.Filled.History,
-                contentDescription = null,
-                tint = if (isCurrent) YouTubeAccent else Color(0xFFAAAAAA),
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = url,
-                color = if (isCurrent) YouTubeOnSurface else Color(0xFFE0E0E0),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
         }
     }
 }
