@@ -36,6 +36,16 @@ fun extractYouTubeVideoId(url: String): String? {
     return YOUTUBE_ID_REGEX.find(url.trim())?.groupValues?.getOrNull(1)
 }
 
+fun buildCanonicalYouTubeUrl(url: String): String? {
+    val trimmed = url.trim()
+    val videoId = extractYouTubeVideoId(trimmed) ?: return null
+    return if (trimmed.contains("/shorts/", ignoreCase = true)) {
+        "https://www.youtube.com/shorts/$videoId"
+    } else {
+        "https://www.youtube.com/watch?v=$videoId"
+    }
+}
+
 sealed interface VideoQualityOption {
     val label: String
 
@@ -307,6 +317,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     .build()
             }
         }
+    }
+
+    fun clearError() {
+        _playerState.update { it.copy(error = null) }
     }
 
     fun stop() {
