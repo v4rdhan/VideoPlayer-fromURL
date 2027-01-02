@@ -12,8 +12,8 @@ android {
         applicationId = "com.videoplayer.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0"
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 34
+        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Optional version name (e.g. 1.2.0). Defaults to 1.0.<run_number>."
+        description: "Optional version name (e.g. 2.1.0). Defaults to 2.0.<run_number - 34>."
         required: false
         type: string
 
@@ -36,7 +36,9 @@ jobs:
             VERSION_NAME="${{ inputs.version_name }}"
             TAG_NAME="v${VERSION_NAME#v}"
           else
-            VERSION_NAME="1.0.${VERSION_CODE}"
+            PATCH=$((VERSION_CODE - 34))
+            if [ "$PATCH" -lt 0 ]; then PATCH=0; fi
+            VERSION_NAME="2.0.${PATCH}"
             TAG_NAME="v${VERSION_NAME}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
