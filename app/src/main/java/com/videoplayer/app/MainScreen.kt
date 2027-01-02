@@ -70,6 +70,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -139,6 +140,7 @@ fun MainScreen(
     val activeVideoHeight by playerViewModel.activeVideoHeight.collectAsStateWithLifecycle()
     val activeYouTubeVideoId by playerViewModel.activeYouTubeVideoId.collectAsStateWithLifecycle()
     val captionsEnabled by playerViewModel.captionsEnabled.collectAsStateWithLifecycle()
+    val watchProgress by playerViewModel.watchProgress.collectAsStateWithLifecycle()
 
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var isPlayerVisible by rememberSaveable { mutableStateOf(false) }
@@ -176,12 +178,13 @@ fun MainScreen(
         )
     }
 
-    val loadAndExpand: (String) -> Unit = { url ->
+    val loadAndExpand: (String, VideoMetadata?) -> Unit = { url, metadata ->
         val trimmed = url.trim()
         if (trimmed.isNotBlank()) {
             browserController.pauseMedia()
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             isPlayerVisible = true
-            playerViewModel.loadVideo(trimmed)
+            playerViewModel.loadVideo(trimmed, metadata)
             scope.launch {
                 anchoredDraggableState.animateTo(PlayerDockState.EXPANDED)
             }
@@ -335,8 +338,15 @@ fun MainScreen(
         ) {
             YouTubeBrowserView(
                 controller = browserController,
-                onVideoSelected = { canonicalUrl ->
-                    loadAndExpand(canonicalUrl)
+                watchProgress = watchProgress,
+                onVideoSelected = { canonicalUrl, metadata ->
+                    loadAndExpand(canonicalUrl, metadata)
+                },
+                onRemoveHistoryItem = { videoId ->
+                    playerViewModel.removeWatchHistoryItem(videoId)
+                },
+                onClearHistory = {
+                    playerViewModel.clearWatchHistory()
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -474,6 +484,7 @@ fun MainScreen(
                 VideoPlayerSurface(
                     playerViewModel = playerViewModel,
                     resizeMode = resizeMode,
+                    allowZoom = !isInPipMode,
                     activeYouTubeVideoId = activeYouTubeVideoId,
                     keepYouTubeAliveInBackground = isInPipMode || playerState.isPlaying,
                 )
@@ -807,6 +818,7 @@ fun MainScreen(
                             .background(Color.Black.copy(alpha = miniBackdropAlpha))
                             .clickable {
                                 playerViewModel.stop()
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 isPlayerVisible = false
                             },
                     ) {
@@ -850,6 +862,7 @@ fun MainScreen(
 private fun VideoPlayerSurface(
     playerViewModel: PlayerViewModel,
     resizeMode: Int,
+    allowZoom: Boolean,
     activeYouTubeVideoId: String?,
     keepYouTubeAliveInBackground: Boolean,
 ) {
@@ -929,30 +942,65 @@ private fun VideoPlayerSurface(
             }
         }
 
-        AndroidView(
-            factory = { ctx ->
-                // Short-circuit touch dispatch & block descendant focus so YouTubePlayerView's
-                // internal WebView never steals touch-mode focus or swallows taps/drags.
-                object : FrameLayout(ctx) {
-                    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
-                    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
-                    override fun onTouchEvent(event: MotionEvent?): Boolean = false
-                }.apply {
-                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    isClickable = false
-                    addView(
-                        youTubePlayerView,
-                        FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                        ),
-                    )
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds(),
+        ) {
+            val videoAspect = 16f / 9f
+            val containerW = constraints.maxWidth.toFloat()
+            val containerH = constraints.maxHeight.toFloat()
+            val targetZoomScale = if (
+                allowZoom &&
+                resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM &&
+                containerW > 0f &&
+                containerH > 0f
+            ) {
+                val containerAspect = containerW / containerH
+                if (containerAspect > videoAspect) {
+                    containerAspect / videoAspect
+                } else {
+                    videoAspect / containerAspect
                 }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+            } else {
+                1f
+            }
+            val animatedZoomScale by animateFloatAsState(
+                targetValue = targetZoomScale,
+                animationSpec = tween(durationMillis = 180),
+                label = "youTubeZoomScale",
+            )
+
+            AndroidView(
+                factory = { ctx ->
+                    // Short-circuit touch dispatch & block descendant focus so YouTubePlayerView's
+                    // internal WebView never steals touch-mode focus or swallows taps/drags.
+                    object : FrameLayout(ctx) {
+                        override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+                        override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
+                        override fun onTouchEvent(event: MotionEvent?): Boolean = false
+                    }.apply {
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        isClickable = false
+                        addView(
+                            youTubePlayerView,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = animatedZoomScale
+                        scaleY = animatedZoomScale
+                    },
+            )
+        }
     } else {
         // Inflate PlayerView with surface_type="texture_view" so graphicsLayer pinch scaling,
         // rounded corners, and minimize transitions never trigger SurfaceView tearing/flicker.
